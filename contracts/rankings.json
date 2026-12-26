@@ -2,6 +2,12 @@
   "apiVersion": 5,
   "gameSessionTtlMs": 900000,
   "pendingSyncIntervalMs": 30000,
+  "scoreRejectionCodes": {
+    "SESSION_NOT_FOUND": "GAME_SESSION_NOT_FOUND",
+    "SESSION_EXPIRED": "GAME_SESSION_EXPIRED",
+    "SESSION_USED": "GAME_SESSION_USED",
+    "SUBMISSION_CONFLICT": "SUBMISSION_ID_CONFLICT"
+  },
   "gameTypes": [
     "strawberry_rush",
     "island_rush",

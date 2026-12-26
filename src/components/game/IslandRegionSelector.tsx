@@ -1,7 +1,8 @@
 import React from 'react';
-import { StyleSheet, Text, TouchableOpacity, useWindowDimensions, View } from 'react-native';
+import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { useGameViewport } from '../GameViewport';
 import { FONT_WEIGHT_BOLD, FONT_WEIGHT_SEMIBOLD, MARU_GOTHIC_FONT } from '../../constants/fonts';
-import { getIslandsForRegion, ISLAND_REGION_OPTIONS } from '../../domain/islands';
+import { ISLAND_REGION_OPTIONS } from '../../domain/islandRegions';
 import { GAME_MODE_CONFIG } from '../../gameConfig';
 import { getTheme } from '../../theme';
 import { GameMode, IslandRegion } from '../../types';
@@ -10,15 +11,17 @@ type IslandRegionSelectorProps = {
   value: IslandRegion;
   onChange: (region: IslandRegion) => void;
   darkMode?: boolean;
+  disabled?: boolean;
 };
 
 const IslandRegionSelector: React.FC<IslandRegionSelectorProps> = ({
   value,
   onChange,
   darkMode = false,
+  disabled = false,
 }) => {
   const theme = getTheme(darkMode);
-  const { width } = useWindowDimensions();
+  const { width } = useGameViewport();
   const compact = width < 480;
   const accent = GAME_MODE_CONFIG[GameMode.ISLAND].accent;
 
@@ -28,19 +31,21 @@ const IslandRegionSelector: React.FC<IslandRegionSelectorProps> = ({
       <View style={styles.options}>
         {ISLAND_REGION_OPTIONS.map((option) => {
           const selected = value === option.value;
-          const islandCount = getIslandsForRegion(option.value).length;
+          const islandCount = option.count;
+          const label = width < 360 && option.value === IslandRegion.HOKKAIDO_TOHOKU
+            ? '北海道・\n東北' : option.label;
 
           return (
             <TouchableOpacity
               key={option.value}
               accessibilityRole="button"
               accessibilityLabel={`${option.label}を出題エリアに選択、${islandCount}島`}
-              accessibilityState={{ selected }}
+              accessibilityState={{ selected, disabled }}
               aria-pressed={selected}
+              disabled={disabled}
               onPress={() => onChange(option.value)}
               style={[
                 styles.option,
-                compact ? styles.optionCompact : styles.optionWide,
                 {
                   backgroundColor: selected ? accent : theme.surfaceMuted,
                   borderColor: selected ? accent : theme.border,
@@ -52,7 +57,7 @@ const IslandRegionSelector: React.FC<IslandRegionSelectorProps> = ({
                 compact && styles.labelCompact,
                 { color: selected ? '#ffffff' : theme.text },
               ]}>
-                {option.label}
+                {label}
               </Text>
               <Text style={[styles.count, { color: selected ? '#ffffff' : theme.textMuted }]}>
                 {islandCount}島
@@ -86,16 +91,10 @@ const styles = StyleSheet.create({
     minHeight: 52,
     borderWidth: 1,
     borderRadius: 8,
-    paddingHorizontal: 8,
+    paddingHorizontal: 4,
     paddingVertical: 6,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  optionCompact: {
-    flexBasis: '31%',
-    flexGrow: 1,
-  },
-  optionWide: {
     flexBasis: '31%',
     flexGrow: 1,
   },

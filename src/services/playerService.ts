@@ -1,9 +1,9 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { PLAYER_NAME_KEY, saveForPlayerDataRevision } from './playerDataRevision';
 
-const PLAYER_NAME_KEY = 'player_name';
-
-export const savePlayerName = async (name: string): Promise<void> => {
-  await AsyncStorage.setItem(PLAYER_NAME_KEY, name);
+export const savePlayerNameForRevision = async (name: string, currentName: string, revision: number | null): Promise<boolean> => {
+  if (name === currentName || revision === null) {return true;}
+  return await saveForPlayerDataRevision(revision, async () => {await AsyncStorage.setItem(PLAYER_NAME_KEY, name); return true;}) ?? false;
 };
 
 export const loadPlayerName = async (): Promise<string> => {

@@ -4,25 +4,28 @@ import * as Haptics from 'expo-haptics';
 import { DISTRACTOR_EMOJIS, CHOICE_COUNT, MEMORY_GAME_CHANCE } from '../constants';
 import { MARU_GOTHIC_FONT, FONT_WEIGHT_BOLD } from '../constants/fonts';
 import { describeEmoji, shuffle } from '../domain/game';
-import { ANSWER_FEEDBACK_MS, GAMEPLAY_RULES, ticksToSeconds } from '../gameRules';
+import { GAMEPLAY_RULES, ticksToSeconds } from '../gameRules';
+import { useAnswerCooldown } from '../hooks/useAnswerCooldown';
+import { useGameScore } from '../hooks/useGameScore';
 import { useGameTimer } from '../hooks/useGameTimer';
 import { GameMode } from '../types';
 import GameFrame from './game/GameFrame';
+import { useShortGameViewport } from './GameViewport';
 
 const RULES = GAMEPLAY_RULES[GameMode.STRAWBERRY];
 
 interface GameScreenProps {
-  onGameOver: (score: number) => void;
-  onMemoryGame: (score: number, lastDistractor: string, firstDistractor: string) => void;
+  onGameOver: (score: number, endedAt?: number) => void;
+  onMemoryGame: (score: number, lastDistractor: string, firstDistractor: string, endedAt: number) => void;
+  onTimerStart: (startedAt: number) => void;
   hapticsEnabled?: boolean;
   darkMode?: boolean;
   onShowJuice?: (show: boolean) => void;
   onBackToHome?: () => void;
 }
 
-const GameScreen: React.FC<GameScreenProps> = ({ onGameOver, onMemoryGame, hapticsEnabled = true, darkMode = false, onShowJuice, onBackToHome }) => {
-  const [score, setScore] = useState(0);
-  const scoreRef = useRef(0);
+const GameScreen: React.FC<GameScreenProps> = ({ onGameOver, onMemoryGame, onTimerStart, hapticsEnabled = true, darkMode = false, onShowJuice, onBackToHome }) => {
+  const { score, scoreRef, addPoints } = useGameScore();
   const consecutiveCorrectRef = useRef(0);
   const [items, setItems] = useState<string[]>([]);
   const [strawberryIndex, setStrawberryIndex] = useState(-1);
@@ -31,26 +34,26 @@ const GameScreen: React.FC<GameScreenProps> = ({ onGameOver, onMemoryGame, hapti
   const [feedback, setFeedback] = useState<{ index: number; type: 'correct' | 'incorrect' } | null>(null);
   const [encouragementMessage, setEncouragementMessage] = useState<string>('');
   const [showAttackMessage, setShowAttackMessage] = useState(false);
-  const feedbackTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const attackMessageTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const distractorHistoryRef = useRef<string[]>([]);
-  const processingClickRef = useRef(false);
   const timeLeftRef = useRef(RULES.initialTimeTicks);
 
-  const handleTimeExpired = useCallback(() => {
+  const handleTimeExpired = useCallback((endedAt: number) => {
     const finalScore = scoreRef.current;
     const distractors = distractorHistoryRef.current;
     if (Math.random() < MEMORY_GAME_CHANCE && distractors.length > 0) {
-      onMemoryGame(finalScore, distractors[distractors.length - 1], distractors[0]);
+      onMemoryGame(finalScore, distractors[distractors.length - 1], distractors[0], endedAt);
       return;
     }
-    onGameOver(finalScore);
-  }, [onGameOver, onMemoryGame]);
-  const { adjustTime, gameEnded, gameEndedRef, timeLeft } = useGameTimer({
+    onGameOver(finalScore, endedAt);
+  }, [onGameOver, onMemoryGame, scoreRef]);
+  const { adjustTime, isPlaying, gameEnded, gameEndedRef, timeLeft } = useGameTimer({
     initialTicks: RULES.initialTimeTicks,
     maximumDurationTicks: RULES.maxSessionTicks,
     onExpire: handleTimeExpired,
+    onStart: onTimerStart,
   });
+  const { canAnswer, tryAnswer, afterFeedback } = useAnswerCooldown(isPlaying, gameEnded, Boolean(feedback));
 
   useEffect(() => {
     timeLeftRef.current = timeLeft;
@@ -138,9 +141,6 @@ const GameScreen: React.FC<GameScreenProps> = ({ onGameOver, onMemoryGame, hapti
     generateNewItems();
     
     return () => {
-      if (feedbackTimeoutRef.current) {
-        clearTimeout(feedbackTimeoutRef.current);
-      }
       if (attackMessageTimeoutRef.current) {
         clearTimeout(attackMessageTimeoutRef.current);
       }
@@ -149,9 +149,7 @@ const GameScreen: React.FC<GameScreenProps> = ({ onGameOver, onMemoryGame, hapti
 
   const handleChoice = (index: number) => {
     // 重複クリック防止の強化
-    if (feedback || processingClickRef.current || gameEnded || gameEndedRef.current) {return;}
-    
-    processingClickRef.current = true;
+    if (!tryAnswer()) {return;}
 
     const isCorrect = index === strawberryIndex;
 
@@ -165,11 +163,7 @@ const GameScreen: React.FC<GameScreenProps> = ({ onGameOver, onMemoryGame, hapti
         points = RULES.shortCake.points;
         bonusTicks += RULES.shortCake.timeBonusTicks;
       }
-      setScore(prevScore => {
-        const newScore = prevScore + points;
-        scoreRef.current = newScore;
-        return newScore;
-      });
+      addPoints(points);
       
       consecutiveCorrectRef.current += 1;
       if (consecutiveCorrectRef.current >= RULES.streak.startsAt) {
@@ -188,11 +182,11 @@ const GameScreen: React.FC<GameScreenProps> = ({ onGameOver, onMemoryGame, hapti
       // ハプティックフィードバック（正解）
       if (hapticsEnabled) {
         if (isWholeCake) {
-          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
         } else if (isGoldStrawberry) {
-          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+          void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => undefined);
         } else {
-          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+          void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
         }
       }
     } else {
@@ -215,19 +209,15 @@ const GameScreen: React.FC<GameScreenProps> = ({ onGameOver, onMemoryGame, hapti
       }, 3000);
       // ハプティックフィードバック（不正解）
       if (hapticsEnabled) {
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => undefined);
       }
     }
     
-    feedbackTimeoutRef.current = setTimeout(() => {
-      if (!gameEndedRef.current) {
-        processingClickRef.current = false;
-        generateNewItems();
-      }
-    }, ANSWER_FEEDBACK_MS);
+    afterFeedback(generateNewItems);
   };
 
   const isFeverMode = timeLeft <= RULES.fever.thresholdTicks;
+  const layout = useShortGameViewport() ? compactLayout : regularLayout;
 
   return (
     <GameFrame
@@ -240,27 +230,27 @@ const GameScreen: React.FC<GameScreenProps> = ({ onGameOver, onMemoryGame, hapti
       onBackToHome={onBackToHome}
       specialBarColor={isFeverMode ? '#facc15' : undefined}
     >
-      <View style={styles.gameArea}>
+      <View style={[styles.gameArea, layout.gameArea]}>
         {isWholeCake ? (
           <>
-            <Text style={[styles.questionText, darkMode && styles.questionTextDark]}>
+            <Text style={[styles.questionText, layout.specialText, darkMode && styles.questionTextDark]}>
               🎂 ホールケーキはどっち？
             </Text>
-            <Text style={[styles.pointsTextPurple, darkMode && styles.pointsTextPurpleDark]}>
+            <Text style={[styles.pointsTextPurple, layout.specialText, darkMode && styles.pointsTextPurpleDark]}>
               🎂 5点ゲット！
             </Text>
           </>
         ) : isGoldStrawberry ? (
           <>
-            <Text style={[styles.questionText, darkMode && styles.questionTextDark]}>
+            <Text style={[styles.questionText, layout.specialText, darkMode && styles.questionTextDark]}>
               🍰 ケーキはどっち？ 🍰
             </Text>
-            <Text style={[styles.pointsTextYellow, darkMode && styles.pointsTextYellowDark]}>
+            <Text style={[styles.pointsTextYellow, layout.specialText, darkMode && styles.pointsTextYellowDark]}>
               🍰 3点ゲット！
             </Text>
           </>
         ) : (
-          <Text style={[styles.questionTextNormal, darkMode && styles.questionTextNormalDark]}>いちごはどっち？</Text>
+          <Text style={[styles.questionText, layout.normalText, darkMode && styles.questionTextDark]}>いちごはどっち？</Text>
         )}
         <View style={styles.choicesContainer}>
           {items.map((item, index) => (
@@ -268,36 +258,35 @@ const GameScreen: React.FC<GameScreenProps> = ({ onGameOver, onMemoryGame, hapti
               key={index}
               accessibilityRole="button"
               accessibilityLabel={`選択肢${index + 1}、${describeEmoji(item)}`}
-              accessibilityState={{ disabled: Boolean(feedback) || gameEnded }}
+              accessibilityState={{ disabled: !canAnswer }}
               onPress={() => handleChoice(index)}
-              disabled={!!feedback || gameEnded}
+              disabled={!canAnswer}
               style={[
                 styles.choiceButton,
+                layout.choice,
                 darkMode && styles.choiceButtonDark,
                 feedback && feedback.index === index && feedback.type === 'correct' && styles.choiceButtonCorrect,
                 feedback && feedback.index !== index && styles.choiceButtonInactive,
                 gameEnded && styles.choiceButtonInactive,
               ]}
             >
-              <Text style={styles.choiceEmoji}>{item}</Text>
+              <Text style={layout.emoji}>{item}</Text>
             </TouchableOpacity>
           ))}
         </View>
         {/* 応援メッセージ表示（常にスペースを確保） */}
-        <View style={styles.encouragementContainer}>
+        <View style={[styles.encouragementContainer, layout.encouragement]}>
           {encouragementMessage && feedback && feedback.type === 'correct' ? (
             <Text accessibilityLiveRegion="polite" style={[styles.encouragementText, darkMode && styles.encouragementTextDark]}>
               {encouragementMessage}
             </Text>
-          ) : (
-            <View style={styles.encouragementPlaceholder} />
-          )}
+          ) : null}
         </View>
       </View>
       
       {/* フィーバーモード表示（画面下） */}
       {isFeverMode && (
-        <View style={styles.feverContainer}>
+        <View style={[styles.feverContainer, layout.fever]}>
           <Text style={[styles.feverText, darkMode && styles.feverTextDark]}>
             ✨ 特別アイテム出現率10倍
           </Text>
@@ -316,11 +305,28 @@ const GameScreen: React.FC<GameScreenProps> = ({ onGameOver, onMemoryGame, hapti
   );
 };
 
+const regularLayout = StyleSheet.create({
+  gameArea: { minHeight: 300 },
+  specialText: { marginBottom: 16 },
+  normalText: { marginBottom: 32 },
+  choice: { maxWidth: 144 },
+  emoji: { fontSize: 72 },
+  encouragement: { marginTop: 16, minHeight: 32 },
+  fever: { marginTop: 16 },
+});
+
+const compactLayout = StyleSheet.create({
+  gameArea: { minHeight: 0 },
+  specialText: { marginBottom: 6 },
+  normalText: { marginBottom: 6 },
+  choice: { maxWidth: 112 },
+  emoji: { fontSize: 54 },
+  encouragement: { marginTop: 8, minHeight: 24 },
+  fever: { marginTop: 4 },
+});
+
 const styles = StyleSheet.create({
   questionTextDark: {
-    color: '#f9fafb',
-  },
-  questionTextNormalDark: {
     color: '#f9fafb',
   },
   choiceButtonDark: {
@@ -331,7 +337,6 @@ const styles = StyleSheet.create({
   },
   feverContainer: {
     alignItems: 'center',
-    marginTop: 16,
     marginBottom: 0,
   },
   feverText: {
@@ -343,27 +348,17 @@ const styles = StyleSheet.create({
   gameArea: {
     alignItems: 'center',
     justifyContent: 'center',
-    minHeight: 300,
   },
   questionText: {
     fontSize: 24,
     fontWeight: FONT_WEIGHT_BOLD,
     color: '#374151',
-    marginBottom: 16,
-    fontFamily: MARU_GOTHIC_FONT,
-  },
-  questionTextNormal: {
-    fontSize: 24,
-    fontWeight: FONT_WEIGHT_BOLD,
-    color: '#374151',
-    marginBottom: 32,
     fontFamily: MARU_GOTHIC_FONT,
   },
   pointsTextPurple: {
     fontSize: 18,
     fontWeight: FONT_WEIGHT_BOLD,
     color: '#7e22ce',
-    marginBottom: 16,
     fontFamily: MARU_GOTHIC_FONT,
   },
   pointsTextPurpleDark: {
@@ -373,7 +368,6 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontWeight: FONT_WEIGHT_BOLD,
     color: '#854d0e',
-    marginBottom: 16,
     fontFamily: MARU_GOTHIC_FONT,
   },
   pointsTextYellowDark: {
@@ -386,8 +380,8 @@ const styles = StyleSheet.create({
     maxWidth: 384,
   },
   choiceButton: {
-    width: 144,
-    height: 144,
+    width: '48%',
+    aspectRatio: 1,
     backgroundColor: '#fdf2f8',
     borderRadius: 8,
     alignItems: 'center',
@@ -400,13 +394,8 @@ const styles = StyleSheet.create({
   choiceButtonInactive: {
     opacity: 0.5,
   },
-  choiceEmoji: {
-    fontSize: 72,
-  },
   encouragementContainer: {
     alignItems: 'center',
-    marginTop: 16,
-    height: 32, // 固定の高さを設定
     justifyContent: 'center',
   },
   encouragementText: {
@@ -417,9 +406,6 @@ const styles = StyleSheet.create({
   },
   encouragementTextDark: {
     color: '#f9a8d4',
-  },
-  encouragementPlaceholder: {
-    height: 20, // テキストと同じ高さのプレースホルダー
   },
   attackMessageContainer: {
     alignItems: 'center',

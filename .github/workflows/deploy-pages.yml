@@ -13,15 +13,11 @@ permissions:
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
-  release-api:
-    uses: ./.github/workflows/deploy-worker.yml
-    secrets: inherit
-
   build:
-    needs: release-api
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -44,18 +40,12 @@ jobs:
         run: npx playwright install --with-deps chromium firefox webkit
 
       - name: End-to-end and accessibility tests
-        run: npm run test:e2e
+        run: npm run test:e2e && npm run test:e2e:ranking
 
       - name: Validate production configuration
         run: test -n "$EXPO_PUBLIC_RANKINGS_API_URL"
         env:
           EXPO_PUBLIC_RANKINGS_API_URL: ${{ vars.EXPO_PUBLIC_RANKINGS_API_URL || secrets.EXPO_PUBLIC_RANKINGS_API_URL }}
-
-      - name: Wait for compatible rankings API
-        run: npm run wait:rankings-api
-        env:
-          EXPO_PUBLIC_RANKINGS_API_URL: ${{ vars.EXPO_PUBLIC_RANKINGS_API_URL || secrets.EXPO_PUBLIC_RANKINGS_API_URL }}
-          EXPECTED_RELEASE_ID: ${{ github.sha }}
 
       - name: Build web
         run: npm run build:web
@@ -77,6 +67,11 @@ jobs:
         with:
           path: web-build
 
+  release-api:
+    needs: build
+    uses: ./.github/workflows/deploy-worker.yml
+    secrets: inherit
+
   deploy:
     outputs:
       page_url: ${{ steps.deployment.outputs.page_url }}
@@ -85,7 +80,7 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    needs: build
+    needs: [build, release-api]
     steps:
       - name: Deploy to GitHub Pages
         id: deployment

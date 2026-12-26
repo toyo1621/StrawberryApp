@@ -47,21 +47,17 @@ const server = createServer(async (request, response) => {
   const relativePath = pathWithinBuild === '/' || pathWithinBuild === ''
     ? 'index.html'
     : pathWithinBuild.replace(/^\/+/, '');
-  let filePath = resolve(root, relativePath);
+  const filePath = resolve(root, relativePath);
 
   if (filePath !== root && !filePath.startsWith(`${root}${sep}`)) {
     response.writeHead(400).end('Bad request');
     return;
   }
 
-  try {
-    const fileStat = await stat(filePath);
-    if (fileStat.isDirectory()) {
-      filePath = resolve(filePath, 'index.html');
-    }
-    await stat(filePath);
-  } catch {
-    filePath = resolve(root, 'index.html');
+  const fileStat = await stat(filePath).catch(() => null);
+  if (!fileStat?.isFile()) {
+    response.writeHead(404).end('Not found');
+    return;
   }
 
   response.writeHead(200, {

@@ -1,46 +1,36 @@
-import React, { Suspense, useState, useCallback, useRef } from 'react';
-import {
-  Image,
-  Animated,
-} from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import React, { lazy, Suspense, useState, useCallback, useRef } from 'react';
 import { StatusBar } from 'expo-status-bar';
-import { strawberryJuiceImage } from './assets/images/strawberryJuiceAsset';
 import { GameState, GameMode, IslandRegion } from './types';
-import { getLeaderboardEntries } from './domain/rankings';
 import ErrorBoundary from './components/ErrorBoundary';
+import { GameViewport } from './components/GameViewport';
 import AppScreenRouter, { AppLoadingFallback } from './components/AppScreenRouter';
 import {
   deletePlayerRankingData,
   createRankingGameSession,
   discardPendingRankingScores,
+  ScoreSaveUnconfirmedError,
 } from './services/rankingService';
 import type { RankingGameSession } from './services/rankingService';
-import { clearPlayerName } from './services/playerService';
-import { clearSettings, DEFAULT_SETTINGS } from './services/settingsService';
-import type { AppSettings } from './services/settingsService';
-import { createEmptyRankings } from './gameConfig';
-import { useAppData } from './hooks/useAppData';
+import { clearPlayerName, savePlayerNameForRevision } from './services/playerService';
+import { clearSettings, DEFAULT_SETTINGS, type AppSettings } from './services/settingsService';
+import { clearPendingSyncError, PENDING_DATA_ERROR, useAppData } from './hooks/useAppData';
+import { INVALID_IDENTITY_NOTICE } from './constants/messages';
 import { useScreenAnnouncement } from './hooks/useScreenAnnouncement';
 import { useHardwareBackNavigation } from './hooks/useHardwareBackNavigation';
 import { useAppNavigation } from './hooks/useAppNavigation';
-import { useStrawberryJuiceEffect } from './hooks/useStrawberryJuiceEffect';
-import { saveGameResult } from './services/gameResultService';
-import { appStyles as styles } from './App.styles';
+import { saveGameResult, type GameResultOutcome } from './services/gameResultService';
+import { isRankingModerationError } from './services/rankingsApiClient';
+import { readPlayerDataRevisionSnapshot, saveForPlayerDataRevision } from './services/playerDataRevision';
+import { InvalidPlayerIdentityError } from './services/playerIdentityService';
+import { elapsedTimeNow } from './domain/elapsedTime';
+
+const StrawberryJuiceOverlay = lazy(() => import('./components/game/StrawberryJuiceOverlay')
+  .catch(() => ({ default: () => null })));
 
 const App: React.FC = () => {
   const {
-    playerName,
-    setPlayerName,
-    rankingsByMode,
-    setRankingsByMode,
-    isLoading,
-    error,
-    setError,
-    notice,
-    setNotice,
-    settings,
-    setSettings,
+    playerName, setPlayerName, settingsReady, rankingRevision,
+    error, setError, notice, setNotice, settings, setSettings,
   } = useAppData();
   const [gameState, setGameState] = useState<GameState>(GameState.START);
   const [gameMode, setGameMode] = useState<GameMode>(GameMode.STRAWBERRY);
@@ -50,23 +40,29 @@ const App: React.FC = () => {
   const [firstDistractor, setFirstDistractor] = useState<string>('');
   const [isSavingScore, setIsSavingScore] = useState<boolean>(false);
   const [isPreparingGame, setIsPreparingGame] = useState<boolean>(false);
+  const preparingGameRef = useRef(false);
   const navigation = useAppNavigation(setGameState);
-  const {
-    showStrawberryJuice,
-    juiceScale,
-    juiceOpacity,
-    handleShowJuice,
-  } = useStrawberryJuiceEffect();
+  const [juiceTrigger, setJuiceTrigger] = useState(0);
+  const handleShowJuice = useCallback((show: boolean) => {
+    setJuiceTrigger((previous) => show ? previous + 1 : 0);
+  }, []);
   const gameStartedAtRef = useRef<number | null>(null);
   const gameplayDurationMsRef = useRef<number | null>(null);
   const gameSessionRef = useRef<RankingGameSession | null>(null);
-  const currentResultIdRef = useRef<string | null>(null);
+  const invalidGameIdentityRef = useRef(false);
+  const playerDataRevisionRef = useRef<number | null>(null);
+  const gamePlayerNameRef = useRef('');
+  const [gameResult, setGameResult] = useState<GameResultOutcome | null>(null);
   useScreenAnnouncement(gameState);
 
+  const recordGameTimerStart = useCallback((startedAt: number) => {
+    gameStartedAtRef.current = startedAt;
+  }, []);
   const enterGame = useCallback((mode: GameMode) => {
-    gameStartedAtRef.current = Date.now();
+    gameStartedAtRef.current = elapsedTimeNow();
     gameplayDurationMsRef.current = null;
     if (mode === GameMode.STRAWBERRY) {
+      setJuiceTrigger(0);
       setGameState(GameState.PLAYING);
     } else if (mode === GameMode.ISLAND) {
       setGameState(GameState.ISLAND_PLAYING);
@@ -77,47 +73,65 @@ const App: React.FC = () => {
     }
   }, []);
 
-  const prepareGameSession = useCallback(async (mode: GameMode, selectedIslandRegion: IslandRegion) => {
+  const prepareGameSession = useCallback(async (mode: GameMode, selectedIslandRegion: IslandRegion, name: string) => {
     try {
-      return await createRankingGameSession(mode, selectedIslandRegion);
+      return await createRankingGameSession(mode, selectedIslandRegion, name);
     } catch (sessionError) {
+      if (isRankingModerationError(sessionError)) {throw sessionError;}
+      invalidGameIdentityRef.current = sessionError instanceof InvalidPlayerIdentityError;
       console.warn('Starting an offline-only game after session creation failed.', sessionError);
       return null;
     }
   }, []);
 
   const handleGameStart = useCallback(async (name: string, mode: GameMode, selectedIslandRegion: IslandRegion) => {
-    if (isPreparingGame) {return;}
+    if (!settingsReady || isSavingScore || preparingGameRef.current) {return;}
+    preparingGameRef.current = true;
     setIsPreparingGame(true);
-    setPlayerName(name);
-    setGameMode(mode);
-    setIslandRegion(selectedIslandRegion);
-    setCurrentScore(0);
-    currentResultIdRef.current = null;
-    setMemoryAnswer('');
-    setFirstDistractor('');
     setError(null);
     setNotice(null);
+    invalidGameIdentityRef.current = false;
     const rankingRegion = mode === GameMode.ISLAND ? selectedIslandRegion : IslandRegion.ALL;
     try {
-      gameSessionRef.current = settings.onlineRankingsEnabled
-        ? await prepareGameSession(mode, rankingRegion)
+      playerDataRevisionRef.current = await readPlayerDataRevisionSnapshot().catch(() => null);
+      if (!await savePlayerNameForRevision(name, playerName, playerDataRevisionRef.current)) {
+        setError('プレイヤーデータが削除されたため、ゲームを開始しませんでした。'); return;
+      }
+      gameSessionRef.current = settings.onlineRankingsEnabled && playerDataRevisionRef.current !== null
+        ? await prepareGameSession(mode, rankingRegion, name)
         : null;
-      if (!settings.onlineRankingsEnabled) {
+      if (playerDataRevisionRef.current !== null
+        && await readPlayerDataRevisionSnapshot().catch(() => null) !== playerDataRevisionRef.current) {
+        gameSessionRef.current = null;
+        setError('プレイヤーデータが削除されたため、ゲームを開始しませんでした。');
+        return;
+      }
+      setPlayerName(name);
+      gamePlayerNameRef.current = name;
+      setGameMode(mode);
+      setIslandRegion(selectedIslandRegion);
+      setCurrentScore(0);
+      setGameResult(null);
+      setMemoryAnswer('');
+      setFirstDistractor('');
+      if (playerDataRevisionRef.current === null) {
+        setNotice('端末の保存状態を確認できないため、このゲームのスコアは保存されません。');
+      } else if (!settings.onlineRankingsEnabled) {
         setNotice('オンラインランキングはオフです。このゲームのスコアは端末だけに保存されます。');
       } else if (!gameSessionRef.current) {
-        setNotice('オフラインで開始しました。このゲームのスコアは端末だけに保存されます。');
+        setNotice('公開ランキングに参加せず開始しました。このゲームのスコアは端末だけに保存されます。');
       }
       enterGame(mode);
     } finally {
+      preparingGameRef.current = false;
       setIsPreparingGame(false);
     }
-  }, [enterGame, isPreparingGame, prepareGameSession, setError, setNotice, setPlayerName, settings.onlineRankingsEnabled]);
+  }, [enterGame, isSavingScore, playerName, prepareGameSession, setError, setNotice, setPlayerName, settings.onlineRankingsEnabled, settingsReady]);
 
-  const handleMemoryGame = useCallback((score: number, lastDistractor: string, firstDistractor: string) => {
+  const handleMemoryGame = useCallback((score: number, lastDistractor: string, firstDistractor: string, endedAt: number) => {
     gameplayDurationMsRef.current = Math.max(
       1_000,
-      Date.now() - (gameStartedAtRef.current ?? Date.now()),
+      endedAt - (gameStartedAtRef.current ?? endedAt),
     );
     setCurrentScore(score);
     setMemoryAnswer(lastDistractor);
@@ -130,127 +144,113 @@ const App: React.FC = () => {
     setGameState(GameState.MEMORY_GAME_2);
   }, []);
 
-  const handleGameOver = useCallback(async (score: number) => {
+  const handleGameOver = useCallback(async (score: number, endedAt?: number) => {
     setCurrentScore(score);
     setGameState(GameState.GAME_OVER);
     const durationMs = gameplayDurationMsRef.current ?? Math.max(
       1_000,
-      Date.now() - (gameStartedAtRef.current ?? Date.now()),
+      (endedAt ?? elapsedTimeNow()) - (gameStartedAtRef.current ?? endedAt ?? elapsedTimeNow()),
     );
 
-    if (playerName && score > 0) {
+    if (gamePlayerNameRef.current && score > 0) {
       setIsSavingScore(true);
-      setError(null);
+      setError(invalidGameIdentityRef.current ? INVALID_IDENTITY_NOTICE : null);
       try {
-        const result = await saveGameResult({
+        const revision = playerDataRevisionRef.current;
+        if (revision === null) {
+          setNotice('端末の保存状態を確認できなかったため、スコアは保存しませんでした。');
+          return;
+        }
+        const result = await saveForPlayerDataRevision(revision, () => saveGameResult({
           gameMode,
           islandRegion,
-          playerName,
+          playerName: gamePlayerNameRef.current,
           score,
           durationMs,
           gameSession: gameSessionRef.current,
           onlineRankingsEnabled: settings.onlineRankingsEnabled,
-        });
-        currentResultIdRef.current = result.entry.id;
-        if (result.rankings) {
-          setRankingsByMode((current) => ({ ...current, [gameMode]: result.rankings ?? [] }));
-        } else {
-          setRankingsByMode((current) => ({
-            ...current,
-            [gameMode]: getLeaderboardEntries([
-              ...current[gameMode],
-              result.entry,
-            ]),
-          }));
+        }));
+        if (!result) {
+          setNotice('プレイヤーデータ削除前に始まったゲームのスコアは保存しませんでした。');
+          return;
         }
+        setGameResult(result);
         setNotice(result.notice);
-        setError(result.warning);
+        setError([result.warning, invalidGameIdentityRef.current ? INVALID_IDENTITY_NOTICE : null].filter(Boolean).join(' ') || null);
       } catch (saveError) {
         console.error('Failed to save score:', saveError);
-        setError('スコアを保存できませんでした。端末の空き容量と通信状態を確認してください。');
+        const message = isRankingModerationError(saveError) ? saveError.message
+          : saveError instanceof ScoreSaveUnconfirmedError ? '端末に保存できず、公開の成否も確認できませんでした。'
+          : 'スコアを保存できませんでした。端末の空き容量と通信状態を確認してください。';
+        setError([message, invalidGameIdentityRef.current ? INVALID_IDENTITY_NOTICE : null].filter(Boolean).join(' '));
       } finally {
         gameSessionRef.current = null;
         gameStartedAtRef.current = null;
         gameplayDurationMsRef.current = null;
+        playerDataRevisionRef.current = null;
         setIsSavingScore(false);
       }
     } else {
       if (score === 0) {
         setNotice('0点のためランキングには送信されませんでした。');
       }
+      if (invalidGameIdentityRef.current) {setError(INVALID_IDENTITY_NOTICE);}
       gameSessionRef.current = null;
       gameStartedAtRef.current = null;
       gameplayDurationMsRef.current = null;
     }
-  }, [gameMode, islandRegion, playerName, setError, setNotice, setRankingsByMode, settings.onlineRankingsEnabled]);
+  }, [gameMode, islandRegion, setError, setNotice, settings.onlineRankingsEnabled]);
 
   const handleRestart = useCallback(() => {
+    if (isSavingScore || preparingGameRef.current) {return;}
     gameSessionRef.current = null;
     gameStartedAtRef.current = null;
     gameplayDurationMsRef.current = null;
-    currentResultIdRef.current = null;
+    setGameResult(null);
     setGameState(GameState.START);
-  }, []);
+  }, [isSavingScore]);
   const handleHardwareBack = useCallback((destination: GameState) => {
     if (destination === GameState.START) {handleRestart();} else {setGameState(destination);}
   }, [handleRestart]);
   useHardwareBackNavigation(gameState, handleHardwareBack);
 
   const handlePlayAgain = useCallback(async () => {
-    if (isPreparingGame) {return;}
-    setIsPreparingGame(true);
-    setCurrentScore(0);
-    currentResultIdRef.current = null;
-    setMemoryAnswer('');
-    setFirstDistractor('');
-    setError(null);
-    setNotice(null);
-    const rankingRegion = gameMode === GameMode.ISLAND ? islandRegion : IslandRegion.ALL;
     try {
-      gameSessionRef.current = settings.onlineRankingsEnabled
-        ? await prepareGameSession(gameMode, rankingRegion)
-        : null;
-      if (!settings.onlineRankingsEnabled) {
-        setNotice('オンラインランキングはオフです。このゲームのスコアは端末だけに保存されます。');
-      } else if (!gameSessionRef.current) {
-        setNotice('オフラインで開始しました。このゲームのスコアは端末だけに保存されます。');
-      }
-      enterGame(gameMode);
-    } finally {
-      setIsPreparingGame(false);
+      await handleGameStart(playerName, gameMode, islandRegion);
+    } catch (startError) {
+      setError(isRankingModerationError(startError) ? startError.message : 'ゲームを開始できませんでした。');
     }
-  }, [enterGame, gameMode, islandRegion, isPreparingGame, prepareGameSession, setError, setNotice, settings.onlineRankingsEnabled]);
+  }, [gameMode, handleGameStart, islandRegion, playerName, setError]);
 
   const handleSettingsChanged = useCallback(async (newSettings: AppSettings) => {
     setSettings(newSettings);
     if (!newSettings.onlineRankingsEnabled) {
       gameSessionRef.current = null;
       const discarded = await discardPendingRankingScores();
-      if (discarded > 0) {
-        setNotice(`${discarded}件の公開送信待ちを解除しました。端末履歴は残ります。`);
+      setError((current) => current === PENDING_DATA_ERROR ? null : clearPendingSyncError(current));
+      if (discarded === null) {setNotice('読み取れなかった公開送信待ちを解除しました。端末履歴は削除していません。');}
+      else if (discarded > 0) {
+        setNotice(`${discarded}件の公開送信待ちを解除しました。端末履歴は削除していません。`);
       }
     }
-  }, [setNotice, setSettings]);
-
+  }, [setError, setNotice, setSettings]);
   const handleNameChanged = useCallback((name: string) => {
     setPlayerName(name);
   }, [setPlayerName]);
 
   const handleDeleteData = useCallback(async () => {
-    const deleted = await deletePlayerRankingData();
-    await Promise.all([clearPlayerName(), clearSettings()]);
+    const deleted = await deletePlayerRankingData(async () => { await clearPlayerName(); await clearSettings(); });
     setPlayerName('');
     setSettings({ ...DEFAULT_SETTINGS });
-    setRankingsByMode(createEmptyRankings());
     setError(null);
     setNotice(`${deleted}件の公開スコアと、この端末に保存したデータを削除しました。`);
     setGameState(GameState.START);
     return deleted;
-  }, [setError, setNotice, setPlayerName, setRankingsByMode, setSettings]);
+  }, [setError, setNotice, setPlayerName, setSettings]);
 
   return (
     <ErrorBoundary darkMode={settings.darkMode}>
-      <SafeAreaView role="main" style={[styles.container, settings.darkMode && styles.containerDark]} edges={['top', 'bottom']}>
+      <GameViewport darkMode={settings.darkMode}>
         <StatusBar style={settings.darkMode ? "light" : "dark"} />
         <Suspense fallback={<AppLoadingFallback darkMode={settings.darkMode} />}>
           <AppScreenRouter
@@ -261,27 +261,28 @@ const App: React.FC = () => {
               currentScore,
               memoryAnswer,
               firstDistractor,
-              rankingsByMode,
-              currentResultId: currentResultIdRef.current,
+              rankingRevision,
+              gameResult,
               playerName,
               error,
               notice,
               settings,
-              isLoading,
+              settingsReady,
               isPreparingGame,
               isSavingScore,
             }}
             actions={{
               onGameStart: handleGameStart,
               onGameOver: handleGameOver,
+              onGameTimerStart: recordGameTimerStart,
               onMemoryGame: handleMemoryGame,
               onMemoryGame2: handleMemoryGame2,
               onShowJuice: handleShowJuice,
               onRestart: handleRestart,
               onPlayAgain: handlePlayAgain,
-              onShowRules: navigation.showRules,
+              onShowRules: () => {if (!preparingGameRef.current) {navigation.showRules();}},
               onBackFromRules: navigation.backFromRules,
-              onShowMyPage: navigation.showMyPage,
+              onShowMyPage: () => {if (!preparingGameRef.current) {navigation.showMyPage();}},
               onBackFromMyPage: navigation.backFromMyPage,
               onNameChanged: handleNameChanged,
               onShowSettings: navigation.showSettings,
@@ -297,26 +298,10 @@ const App: React.FC = () => {
             }}
           />
         </Suspense>
-        {/* いちご汁オーバーレイ（画面全体に表示） */}
-        {showStrawberryJuice && (
-          <Animated.View 
-            style={[
-              styles.juiceOverlay,
-              {
-                opacity: juiceOpacity,
-                transform: [{ scale: juiceScale }],
-              }
-            ]}
-          >
-            <Image
-              source={strawberryJuiceImage}
-              style={styles.juiceImage}
-              resizeMode="cover"
-              accessible={false}
-            />
-          </Animated.View>
+        {gameState === GameState.PLAYING && (
+          <Suspense fallback={null}><StrawberryJuiceOverlay trigger={juiceTrigger} /></Suspense>
         )}
-      </SafeAreaView>
+      </GameViewport>
     </ErrorBoundary>
   );
 };

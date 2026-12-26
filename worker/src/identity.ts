@@ -2,8 +2,9 @@ import { validatePlayerToken } from './rankingValidation';
 import { HttpError } from './http';
 import type { Env } from './types';
 
-const SCORE_SUBMISSION_LIMIT = 8;
+const DEFAULT_RATE_LIMIT = 8;
 const SCORE_SUBMISSION_WINDOW_MS = 60 * 1000;
+const SCORE_ATTEMPT_WINDOW_MS = 15 * 1000;
 const SCORE_SUBMISSION_RETENTION_MS = 15 * 60 * 1000;
 
 export const sha256Hex = async (value: string): Promise<string> => {
@@ -47,10 +48,13 @@ const getClientIdentityHash = async (request: Request, env: Env): Promise<string
 export const enforceScoreSubmissionRateLimit = async (
   request: Request,
   env: Env,
+  scope?: 'moderation' | 'score-attempt',
 ): Promise<void> => {
-  const identityHash = await getClientIdentityHash(request, env);
+  const clientHash = await getClientIdentityHash(request, env);
+  const identityHash = scope ? await sha256Hex(`${scope}:${clientHash}`) : clientHash;
   const now = Date.now();
-  const windowStart = Math.floor(now / SCORE_SUBMISSION_WINDOW_MS) * SCORE_SUBMISSION_WINDOW_MS;
+  const windowMs = scope === 'score-attempt' ? SCORE_ATTEMPT_WINDOW_MS : SCORE_SUBMISSION_WINDOW_MS;
+  const windowStart = Math.floor(now / windowMs) * windowMs;
   const expiresAt = new Date(now + SCORE_SUBMISSION_RETENTION_MS).toISOString();
   const result = await env.DB.prepare(
     `
@@ -61,7 +65,7 @@ export const enforceScoreSubmissionRateLimit = async (
         expires_at = excluded.expires_at
       WHERE submission_count < ?
     `,
-  ).bind(identityHash, windowStart, expiresAt, SCORE_SUBMISSION_LIMIT).run();
+  ).bind(identityHash, windowStart, expiresAt, DEFAULT_RATE_LIMIT).run();
 
   if ((result.meta.changes ?? 0) === 0) {
     throw new HttpError(429, 'Too many score submissions. Please wait a moment and try again.');

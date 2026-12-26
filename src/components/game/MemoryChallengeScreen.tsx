@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { DISTRACTOR_EMOJIS } from '../../constants';
 import { FONT_WEIGHT_BOLD, MARU_GOTHIC_FONT } from '../../constants/fonts';
 import { describeEmoji, shuffle } from '../../domain/game';
 import { getTheme } from '../../theme';
+import { useGameViewport, useShortGameViewport } from '../GameViewport';
+import ScreenHeading from '../ui/ScreenHeading';
 
 type MemoryChallengeScreenProps = {
   currentScore: number;
@@ -26,7 +28,11 @@ const MemoryChallengeScreen: React.FC<MemoryChallengeScreenProps> = ({
 }) => {
   const [result, setResult] = useState<'correct' | 'incorrect' | null>(null);
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const answeredRef = useRef(false);
   const theme = getTheme(darkMode);
+  const shortScreen = useShortGameViewport();
+  const { width } = useGameViewport();
+  const singleRow = shortScreen && width >= 260;
   const options = useMemo(() => {
     const alternatives = shuffle(DISTRACTOR_EMOJIS.filter((emoji) => emoji !== correctAnswer)).slice(0, 3);
     return shuffle([correctAnswer, ...alternatives]);
@@ -37,7 +43,8 @@ const MemoryChallengeScreen: React.FC<MemoryChallengeScreenProps> = ({
   }, []);
 
   const handleAnswer = (answer: string) => {
-    if (result) {return;}
+    if (answeredRef.current) {return;}
+    answeredRef.current = true;
     const correct = answer === correctAnswer;
     setResult(correct ? 'correct' : 'incorrect');
     timeoutRef.current = setTimeout(() => {
@@ -46,28 +53,28 @@ const MemoryChallengeScreen: React.FC<MemoryChallengeScreenProps> = ({
   };
 
   return (
-    <View style={[styles.screen, { backgroundColor: theme.background }]}>
-      <View style={[styles.surface, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-        <Text accessibilityRole="header" aria-level={1} style={[styles.title, { color: theme.text }]}>{title}</Text>
-        <Text style={[styles.prompt, { color: theme.textMuted }]}>{prompt}</Text>
-        <Text style={[styles.bonus, { color: theme.focus }]}>正解で +{bonusPoints}点</Text>
+    <ScrollView style={{ backgroundColor: theme.background }} contentContainerStyle={[styles.screen, shortScreen && styles.screenShort]}>
+      <View style={[styles.surface, shortScreen && styles.surfaceShort, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+        <ScreenHeading style={[styles.title, shortScreen && styles.titleShort, { color: theme.text }]}>{title}</ScreenHeading>
+        <Text style={[styles.prompt, shortScreen && styles.promptShort, { color: theme.textMuted }]}>{prompt}</Text>
+        <Text style={[styles.bonus, shortScreen && styles.bonusShort, { color: theme.focus }]}>正解で +{bonusPoints}点</Text>
 
         {!result ? (
-          <View style={styles.options}>
+          <View style={[styles.options, shortScreen && styles.optionsShort, singleRow && styles.optionsRow]}>
             {options.map((option, index) => (
               <TouchableOpacity
                 key={`${option}-${index}`}
                 accessibilityRole="button"
                 accessibilityLabel={`選択肢${index + 1}、${describeEmoji(option)}`}
                 onPress={() => handleAnswer(option)}
-                style={[styles.option, { backgroundColor: theme.surfaceMuted, borderColor: theme.border }]}
+                style={[styles.option, singleRow && styles.optionShort, { backgroundColor: theme.surfaceMuted, borderColor: theme.border }]}
               >
-                <Text accessible={false} style={styles.optionEmoji}>{option}</Text>
+                <Text accessible={false} style={[styles.optionEmoji, shortScreen && styles.optionEmojiShort]}>{option}</Text>
               </TouchableOpacity>
             ))}
           </View>
         ) : (
-          <View accessibilityLiveRegion="assertive" style={styles.result}>
+          <View accessibilityLiveRegion="assertive" style={[styles.result, shortScreen && styles.resultShort]}>
             <Text style={[styles.resultTitle, { color: result === 'correct' ? theme.success : theme.danger }]}>
               {result === 'correct' ? '正解！' : '残念！'}
             </Text>
@@ -79,12 +86,13 @@ const MemoryChallengeScreen: React.FC<MemoryChallengeScreenProps> = ({
           </View>
         )}
       </View>
-    </View>
+    </ScrollView>
   );
 };
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 16 },
+  screen: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', padding: 16 },
+  screenShort: { padding: 8 },
   surface: {
     width: '100%',
     maxWidth: 480,
@@ -95,6 +103,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  surfaceShort: { minHeight: 0, padding: 12 },
   title: {
     fontFamily: MARU_GOTHIC_FONT,
     fontSize: 24,
@@ -102,6 +111,7 @@ const styles = StyleSheet.create({
     fontWeight: FONT_WEIGHT_BOLD,
     textAlign: 'center',
   },
+  titleShort: { fontSize: 20, lineHeight: 26 },
   prompt: {
     marginTop: 10,
     fontFamily: MARU_GOTHIC_FONT,
@@ -109,12 +119,14 @@ const styles = StyleSheet.create({
     lineHeight: 26,
     textAlign: 'center',
   },
+  promptShort: { marginTop: 4, fontSize: 15, lineHeight: 22 },
   bonus: {
     marginTop: 8,
     fontFamily: MARU_GOTHIC_FONT,
     fontSize: 15,
     fontWeight: FONT_WEIGHT_BOLD,
   },
+  bonusShort: { marginTop: 4 },
   options: {
     width: '100%',
     marginTop: 24,
@@ -123,16 +135,22 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 12,
   },
+  optionsShort: { marginTop: 12, gap: 8 },
+  optionsRow: { flexWrap: 'nowrap' },
   option: {
-    width: 112,
+    width: '46%',
+    maxWidth: 112,
     height: 96,
     borderWidth: 1,
     borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
+  optionShort: { width: 'auto', flexBasis: 0, flexGrow: 1, maxWidth: 96, height: 72 },
   optionEmoji: { fontSize: 48, lineHeight: 58 },
+  optionEmojiShort: { fontSize: 36, lineHeight: 44 },
   result: { minHeight: 180, alignItems: 'center', justifyContent: 'center' },
+  resultShort: { minHeight: 88 },
   resultTitle: {
     fontFamily: MARU_GOTHIC_FONT,
     fontSize: 30,

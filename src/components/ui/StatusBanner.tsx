@@ -8,6 +8,7 @@ type StatusBannerProps = {
   tone?: 'error' | 'success' | 'info';
   onDismiss?: () => void;
   darkMode?: boolean;
+  nativeID?: string;
 };
 
 const StatusBanner: React.FC<StatusBannerProps> = ({
@@ -15,6 +16,7 @@ const StatusBanner: React.FC<StatusBannerProps> = ({
   tone = 'error',
   onDismiss,
   darkMode = false,
+  nativeID,
 }) => {
   const theme = getTheme(darkMode);
   const foreground = tone === 'error'
@@ -30,7 +32,7 @@ const StatusBanner: React.FC<StatusBannerProps> = ({
       accessibilityRole="alert"
       style={[styles.container, { backgroundColor: background, borderColor: foreground }]}
     >
-      <Text style={[styles.message, { color: foreground }]}>{message}</Text>
+      <Text nativeID={nativeID} style={[styles.message, { color: foreground }]}>{message}</Text>
       {onDismiss && (
         <TouchableOpacity
           accessibilityRole="button"

@@ -3,9 +3,7 @@ import {
   type ApiGameType,
 } from '../gameConfig';
 import type {
-  GameMode,
   RankingEntry,
-  RankingsByMode,
 } from '../types';
 import { IslandRegion } from '../types';
 import { RankingsApiError } from './rankingsApiClient';
@@ -24,13 +22,11 @@ export type RankingGameSession = {
   expiresAt: string;
 };
 
-export type ScoreSaveResult = {
-  entry: RankingEntry;
-  destination: 'remote' | 'local';
-  queuedForSync: boolean;
-  droppedPendingScores: number;
-  verifiedForRanking: boolean;
-};
+export type ScoreSaveResult = { entry: RankingEntry } & (
+  | { publication: 'published'; localHistorySaved: boolean }
+  | { publication: 'pending'; localHistorySaved: boolean }
+  | { publication: 'local'; reason: 'no-session' | 'posting-disabled' | 'posting-disabled-after-send' | 'rejected' | 'queue-unavailable' | 'queue-unavailable-after-send' | 'queue-full' }
+);
 
 export type RankingFetchResult = {
   entries: RankingEntry[];
@@ -38,16 +34,16 @@ export type RankingFetchResult = {
   stale: boolean;
 };
 
-export type AllRankingsFetchResult = {
-  rankings: RankingsByMode;
-  staleModes: GameMode[];
-  failedModes: GameMode[];
+export type PlayerHistoryResult = {
+  entries: RankingEntry[];
+  source: 'remote' | 'local' | 'unavailable' | 'invalid-identity' | 'storage-unavailable';
 };
 
 export type SyncResult = {
   synced: number;
   pending: number;
   discarded: number;
+  blocked?: true;
 };
 
 export type PendingScore = {
@@ -62,10 +58,26 @@ export type PendingScore = {
   gameSessionExpiresAt?: string;
 };
 
+export const pendingScoreToEntry = (pending: PendingScore): RankingEntry => ({
+  id: pending.submissionId,
+  playerName: pending.playerName,
+  score: pending.score,
+  gameType: pending.gameType,
+  islandRegion: pending.islandRegion,
+  createdAt: pending.createdAt,
+  isCurrentPlayer: true,
+});
+
 const ISLAND_REGION_SET = new Set<string>(Object.values(IslandRegion));
+const GAME_SESSION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export const isApiGameType = (value: unknown): value is ApiGameType => (
   typeof value === 'string' && API_GAME_TYPES.includes(value as ApiGameType)
+);
+
+export const isValidGameRegion = (gameType: ApiGameType, region: unknown): region is IslandRegion => (
+  typeof region === 'string' && ISLAND_REGION_SET.has(region)
+    && (gameType === 'island_rush' || region === IslandRegion.ALL)
 );
 
 export const normalizeIslandRegion = (
@@ -80,18 +92,19 @@ export const normalizeIslandRegion = (
   return IslandRegion.ALL;
 };
 
-export const toRankingEntry = (value: unknown): RankingEntry | null => {
+const toRankingEntry = (value: unknown): RankingEntry | null => {
   if (!value || typeof value !== 'object') {
     return null;
   }
 
   const entry = value as Partial<RankingEntry>;
-  if (!(typeof entry.id === 'string'
+  if (!(typeof entry.id === 'string' && entry.id.trim().length > 0
     && typeof entry.playerName === 'string'
-    && Number.isInteger(entry.score)
+    && typeof entry.score === 'number' && Number.isSafeInteger(entry.score) && entry.score >= 0
     && isApiGameType(entry.gameType)
     && typeof entry.createdAt === 'string'
     && Number.isFinite(Date.parse(entry.createdAt))
+    && (entry.publicRank === undefined || (Number.isSafeInteger(entry.publicRank) && entry.publicRank > 0))
     && (entry.isCurrentPlayer === undefined || typeof entry.isCurrentPlayer === 'boolean'))) {
     return null;
   }
@@ -104,6 +117,7 @@ export const toRankingEntry = (value: unknown): RankingEntry | null => {
     islandRegion: normalizeIslandRegion(entry.gameType, entry.islandRegion),
     createdAt: entry.createdAt,
     ...(entry.isCurrentPlayer === true ? { isCurrentPlayer: true } : {}),
+    ...(entry.publicRank !== undefined ? { publicRank: entry.publicRank } : {}),
   };
 };
 
@@ -116,6 +130,25 @@ export const parseRankingEntries = (value: unknown): RankingEntry[] => {
     throw new RankingsApiError('The rankings API returned an invalid response.');
   }
   return entries as RankingEntry[];
+};
+
+export const parseScopedRankingEntries = (value: unknown, gameType: ApiGameType, region?: IslandRegion): RankingEntry[] => {
+  const entries = parseRankingEntries(value);
+  const rawEntries = value as { islandRegion?: unknown }[];
+  if (entries.some((entry, index) => entry.gameType !== gameType
+    || (rawEntries[index].islandRegion !== undefined && !isValidGameRegion(gameType, rawEntries[index].islandRegion))
+    || (region !== undefined && entry.islandRegion !== region))) {
+    throw new RankingsApiError('The rankings API returned entries from a different scope.');
+  }
+  return entries;
+};
+
+export const parseUniqueScopedRankingEntries = (value: unknown, gameType: ApiGameType, region?: IslandRegion): RankingEntry[] => {
+  const entries = parseScopedRankingEntries(value, gameType, region);
+  if (new Set(entries.map(({ id }) => id)).size !== entries.length) {
+    throw new RankingsApiError('The rankings API returned duplicate record IDs.');
+  }
+  return entries;
 };
 
 export const parseRankingEntry = (value: unknown): RankingEntry => {
@@ -131,30 +164,31 @@ export const parseGameSession = (value: unknown): RankingGameSession => {
     throw new RankingsApiError('The rankings API returned an invalid game session.');
   }
   const session = value as Partial<RankingGameSession>;
-  if (!(typeof session.id === 'string'
+  if (!(typeof session.id === 'string' && GAME_SESSION_ID_PATTERN.test(session.id)
     && isApiGameType(session.gameType)
+    && isValidGameRegion(session.gameType, session.islandRegion)
     && typeof session.startedAt === 'string'
     && Number.isFinite(Date.parse(session.startedAt))
     && typeof session.expiresAt === 'string'
-    && Number.isFinite(Date.parse(session.expiresAt)))) {
+    && Number.isFinite(Date.parse(session.expiresAt))
+    && Date.parse(session.expiresAt) > Date.parse(session.startedAt))) {
     throw new RankingsApiError('The rankings API returned an invalid game session.');
   }
   return {
     id: session.id,
     gameType: session.gameType,
-    islandRegion: normalizeIslandRegion(session.gameType, session.islandRegion),
+    islandRegion: session.islandRegion,
     startedAt: session.startedAt,
     expiresAt: session.expiresAt,
   };
 };
 
 export const parseDeleteResult = (value: unknown): { deleted: number } => {
-  if (!value
-    || typeof value !== 'object'
-    || !Number.isInteger((value as { deleted?: unknown }).deleted)) {
+  const deleted = value && typeof value === 'object' ? (value as { deleted?: unknown }).deleted : undefined;
+  if (typeof deleted !== 'number' || !Number.isSafeInteger(deleted) || deleted < 0) {
     throw new RankingsApiError('The rankings API returned an invalid response.');
   }
-  return { deleted: (value as { deleted: number }).deleted };
+  return { deleted };
 };
 
 export const generateSubmissionId = (): string => {

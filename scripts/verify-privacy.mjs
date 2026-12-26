@@ -42,6 +42,12 @@ requireValue(
   'The in-app policy must explain private current-player personalization.',
 );
 requireValue(workerSource.includes("case 'DELETE /players/me/scores'"), 'The server-side deletion endpoint is missing.');
+requireValue(
+  declarations.data.find(({ field }) => field === 'salted_network_abuse_hash')?.retention === 'expires_after_15_minutes_then_scheduled_deletion'
+    && privacyScreen.includes('15分で失効')
+    && privacyScreen.includes('定期処理で削除'),
+  'Rate-limit expiry and scheduled deletion must be disclosed separately.',
+);
 
 const manifests = appConfigModule.default?.expo?.ios?.privacyManifests?.NSPrivacyAccessedAPITypes;
 requireValue(Array.isArray(manifests) && manifests.length > 0, 'The iOS Privacy Manifest is missing.');

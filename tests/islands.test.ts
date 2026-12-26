@@ -4,26 +4,10 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { ISLANDS } from '../src/data/islands';
-import {
-  createIslandRound,
-  getIslandRegionLabel,
-  getIslandsForRegion,
-  ISLAND_REGION_OPTIONS,
-} from '../src/domain/islands';
+import { createIslandRound, getIslandsForRegion, islandLabel } from '../src/domain/islands';
+import { getIslandRegionLabel, ISLAND_REGION_OPTIONS } from '../src/domain/islandRegions';
 import { IslandRegion } from '../src/types';
 
-const EXPECTED_REGION_COUNTS: Record<IslandRegion, number> = {
-  [IslandRegion.ALL]: 415,
-  [IslandRegion.HOKKAIDO_TOHOKU]: 18,
-  [IslandRegion.KANTO]: 16,
-  [IslandRegion.CHUBU_KINKI]: 25,
-  [IslandRegion.CHUGOKU]: 89,
-  [IslandRegion.SHIKOKU]: 72,
-  [IslandRegion.KYUSHU_NORTH]: 90,
-  [IslandRegion.KYUSHU_SOUTH]: 59,
-  [IslandRegion.KYUSHU]: 149,
-  [IslandRegion.OKINAWA]: 46,
-};
 const EXPECTED_DATASET_SHA256 = '3b8e1692f78551782767d19e344a7d639bd7e9d7e33860737dc3d9072155a8fa';
 
 test('the island catalog contains all 415 normalized records and SVGs', () => {
@@ -31,7 +15,7 @@ test('the island catalog contains all 415 normalized records and SVGs', () => {
   assert.equal(new Set(ISLANDS.map((island) => island.id)).size, 415);
   assert.equal(new Set(ISLANDS.map((island) => island.file)).size, 415);
   assert.equal(
-    new Set(ISLANDS.map((island) => `${island.prefecture}/${island.name}`)).size,
+    new Set(ISLANDS.map(islandLabel)).size,
     415,
   );
 
@@ -76,7 +60,7 @@ test('island regions use the requested order and contain only their own records'
 
   for (const option of ISLAND_REGION_OPTIONS) {
     const pool = getIslandsForRegion(option.value);
-    assert.equal(pool.length, EXPECTED_REGION_COUNTS[option.value]);
+    assert.equal(pool.length, option.count, `${option.label} must match the home-screen summary.`);
     assert.ok(pool.length >= 2);
     if (option.value !== IslandRegion.ALL) {
       assert.ok(pool.every((island) => island.region === option.value));

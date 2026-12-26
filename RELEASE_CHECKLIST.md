@@ -15,7 +15,9 @@
 ## Automated gates
 
 - [ ] Node.js 22で `npm ci` と `npm run check` が成功
-- [ ] `npm run doctor`、`npm run test:e2e`、`npm run build:native-bundles`、`npm run check:native-build` が成功
+- [ ] `npm run doctor`、`npm run test:e2e`、`npm run test:e2e:ranking` が成功
+- [ ] コミット対象の `ios/`・`android/` の有無を確認し、ネイティブフォルダを含める場合はExpo設定との同期方法とDoctorの警告を解決した
+- [ ] ネイティブを公開する場合、`npm run build:native-bundles` と `npm run check:native-build` が成功
 - [ ] `npm run build:web` と `npm run check:web-build` が成功
 - [ ] Worker dry-run、全D1 migration、クエリ計画、実Worker/D1統合試験が成功
 - [ ] Dependabot、CodeQL/依存監査、Action SHA固定、契約生成、プライバシー宣言検査が成功
@@ -23,6 +25,8 @@
 - [ ] D1 Time Travel bookmark、migration前後のランキング件数、read replication `auto` を記録
 
 CI run URL: `<url>`
+
+`ios/`または`android/`が存在する作業環境では、ネイティブプロジェクトと`app.config.js`の設定が自動同期されない場合があります。Expo Doctorの警告を無視せず、対象ファイルの管理方針を確認してください。これらのディレクトリを自動削除して解決しないでください。
 
 ## Web manual check
 
@@ -34,12 +38,26 @@ CI run URL: `<url>`
 
 Browser / OS / result: `<details>`
 
+### Web版のSafari実機確認
+
+上記のビルドと同じWeb版をSafariで開く。ネイティブ版のインストールは不要。端末ごとに「合格 / 不合格 / 未確認」を記録し、不合格時は画面と再現手順を残す。公開ランキングにはテスト投稿しない。
+
+- [ ] 島モードの回答中に縦→横→縦と回転する。問題と得点が維持され、選択肢と終了ボタンを操作できる。ゲーム領域の幅÷高さは端末全体ではなく余白を除いて 9/20〜4/3。iPadでは利用可能なら分割表示でも確認する。
+- [ ] 名前欄に日本語を入力し、変換確定後にキーボードを閉じる。入力内容を確認でき、操作ボタンが画面外に隠れたままにならない。
+- [ ] VoiceOverで島の選択肢に移動し回答する。次の問題への切り替わりが分かり、先頭から探し直さずに続けて回答できる。結果画面からホームへ戻れる。
+
+| 端末 / OS / Safari | 回転 | 文字入力 | VoiceOver | 再現手順・備考 |
+| --- | --- | --- | --- | --- |
+| iPhone | 未確認 | 未確認 | 未確認 | |
+| iPad | 未確認 | 未確認 | 未確認 | |
+
 ## iOS physical device
 
 - [ ] VoiceOverの読み順、見出し、選択状態、進捗、誤答通知が理解できる
 - [ ] Dynamic Type最大付近で主操作、得点、ランキング、ポリシーが欠けない
 - [ ] 振動ON/OFF、ダークモード、動きを減らす、バックグラウンド復帰が正しい
 - [ ] 低速・切断・再接続、アプリ再起動、本人履歴・全削除を確認
+- [ ] 認証付きAPI通信がリダイレクト先へトークンを送らないことを、採用するネイティブ通信実装と実機で確認
 - [ ] EAS production build、署名、App Store privacy回答、審査用メタデータを確認
 
 Device / iOS / tester / result: `<details>`
@@ -50,6 +68,7 @@ Device / iOS / tester / result: `<details>`
 - [ ] 最大フォント・表示サイズで主操作、得点、ランキング、ポリシーが欠けない
 - [ ] ハードウェア戻る、振動ON/OFF、ダークモード、動きを減らす、復帰が正しい
 - [ ] 低速・切断・再接続、アプリ再起動、本人履歴・全削除を確認
+- [ ] 認証付きAPI通信がリダイレクト先へトークンを送らないことを、採用するネイティブ通信実装と実機で確認
 - [ ] EAS production AAB、署名、Play Data safety回答、審査用メタデータを確認
 
 Device / Android / tester / result: `<details>`

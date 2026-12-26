@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { rmSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readD1MigrationPlan, readD1Snapshot, verifyD1After } from './d1-release-guard.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const wrangler = resolve(root, 'node_modules/.bin/wrangler');
@@ -23,14 +24,20 @@ const run = (args) => execFileSync(wrangler, args, {
 });
 
 rmSync(persistPath, { recursive: true, force: true });
+const snapshotArgs = ['--local', '--persist-to', persistPath];
+const beforeBootstrap = readD1Snapshot(snapshotArgs);
+assert.deepEqual(beforeBootstrap, { applied: [], count: null });
 run(['d1', 'migrations', 'apply', ...commonArgs]);
+const migrationPlan = readD1MigrationPlan();
+const afterBootstrap = readD1Snapshot(snapshotArgs);
+assert.deepEqual(verifyD1After(beforeBootstrap, afterBootstrap, migrationPlan), migrationPlan.map(({ name }) => name));
 
 const output = run([
   'd1',
   'execute',
   ...commonArgs,
   '--command',
-  "SELECT name, type FROM sqlite_master WHERE name IN ('game_sessions', 'idx_game_sessions_expires', 'idx_rankings_game_region_score_created', 'idx_rankings_game_region_owner_score_created', 'idx_rankings_game_region_legacy_name_score_created', 'idx_rankings_owner_game_created', 'idx_rankings_owner_game_region_score_created', 'score_submission_buckets', 'service_heartbeats') ORDER BY name",
+  "SELECT name, type FROM sqlite_master WHERE name IN ('game_sessions', 'idx_game_sessions_expires', 'idx_rankings_game_region_score_created', 'idx_rankings_game_region_owner_score_created', 'idx_rankings_game_region_legacy_name_score_created', 'idx_rankings_owner_game_created', 'idx_rankings_owner_game_region_score_created', 'score_submission_buckets', 'service_heartbeats', 'ranking_reports', 'player_blocks', 'moderated_subjects', 'moderation_events', 'moderation_name_rules') ORDER BY name",
   '--json',
 ]);
 const response = JSON.parse(output);
@@ -44,6 +51,11 @@ assert.deepEqual(rows, [
   { name: 'idx_rankings_game_region_score_created', type: 'index' },
   { name: 'idx_rankings_owner_game_created', type: 'index' },
   { name: 'idx_rankings_owner_game_region_score_created', type: 'index' },
+  { name: 'moderated_subjects', type: 'table' },
+  { name: 'moderation_events', type: 'table' },
+  { name: 'moderation_name_rules', type: 'table' },
+  { name: 'player_blocks', type: 'table' },
+  { name: 'ranking_reports', type: 'table' },
   { name: 'score_submission_buckets', type: 'table' },
   { name: 'service_heartbeats', type: 'table' },
 ]);
@@ -169,6 +181,15 @@ runUpgrade([
   '--file',
   resolve(root, 'worker/migrations/0013_optimize_personalized_leaderboards.sql'),
 ]);
+const readRankingRows = () => JSON.parse(runUpgrade([
+  'd1', 'execute', ...upgradeArgs, '--command', 'SELECT * FROM rankings ORDER BY id', '--json',
+]))[0].results;
+const beforeModeration = readRankingRows();
+runUpgrade([
+  'd1', 'execute', ...upgradeArgs, '--file',
+  resolve(root, 'worker/migrations/0014_ranking_moderation.sql'),
+]);
+assert.deepEqual(readRankingRows(), beforeModeration);
 
 const heartbeatOutput = runUpgrade([
   'd1',

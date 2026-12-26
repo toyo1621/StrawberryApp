@@ -9,10 +9,11 @@ import {
   readJsonBody,
   requireAllowedBrowserOrigin,
 } from './http';
-import { GAME_SESSION_TTL_MS } from './generated/rankingContract';
+import { GAME_SESSION_TTL_MS, SCORE_REJECTION_CODES } from './generated/rankingContract';
 import {
   validateGameSessionRequest,
   validateScoreSubmission,
+  validateScorePlayerName,
 } from './rankingValidation';
 import type {
   Env,
@@ -21,6 +22,8 @@ import type {
   RankingRow,
 } from './types';
 import { mapRanking } from './types';
+import { requirePublishablePlayer } from './moderationStore';
+import { requireAllowedRankingName } from './nameModeration';
 
 const GAME_SESSION_CLOCK_TOLERANCE_MS = 5_000;
 
@@ -59,8 +62,8 @@ const toIdempotentResult = (
     || existing.score !== expected.score
     || existing.game_type !== expected.gameType
     || existing.island_region !== expected.islandRegion
-    || (existing.owner_hash !== null && existing.owner_hash !== expected.ownerHash)) {
-    throw new HttpError(409, 'Submission ID is already in use.');
+    || existing.owner_hash !== expected.ownerHash) {
+    throw new HttpError(409, 'Submission ID is already in use.', SCORE_REJECTION_CODES.SUBMISSION_CONFLICT);
   }
   return { entry: mapRanking(existing), created: false };
 };
@@ -90,6 +93,8 @@ export const createGameSession = async (
   const { gameType, islandRegion } = validateGameSessionRequest(body);
   const ownerHash = await getPlayerOwnerHash(request);
   await enforceScoreSubmissionRateLimit(request, env);
+  await requirePublishablePlayer(env, ownerHash);
+  if (body?.playerName !== undefined) {await requireAllowedRankingName(env, validateScorePlayerName(body.playerName));}
 
   const id = crypto.randomUUID();
   const startedAt = new Date();
@@ -125,7 +130,7 @@ const validateGameSession = async (
   durationMs: number,
 ): Promise<SaveScoreResult | null> => {
   if (!session) {
-    throw new HttpError(400, 'Game session was not found.');
+    throw new HttpError(400, 'Game session was not found.', SCORE_REJECTION_CODES.SESSION_NOT_FOUND);
   }
   if (session.owner_hash !== expected.ownerHash
     || session.game_type !== expected.gameType
@@ -139,7 +144,7 @@ const validateGameSession = async (
     if (idempotent) {
       return idempotent;
     }
-    throw new HttpError(409, 'Game session has already been used.');
+    throw new HttpError(409, 'Game session has already been used.', SCORE_REJECTION_CODES.SESSION_USED);
   }
 
   const nowMs = Date.now();
@@ -148,7 +153,7 @@ const validateGameSession = async (
   if (!Number.isFinite(startedAtMs)
     || !Number.isFinite(expiresAtMs)
     || nowMs > expiresAtMs) {
-    throw new HttpError(409, 'Game session has expired.');
+    throw new HttpError(409, 'Game session has expired.', SCORE_REJECTION_CODES.SESSION_EXPIRED);
   }
   if (durationMs > nowMs - startedAtMs + GAME_SESSION_CLOCK_TOLERANCE_MS) {
     throw new HttpError(400, 'Game duration exceeds the server-observed session time.');
@@ -171,8 +176,9 @@ const commitScore = async (
           UPDATE game_sessions
           SET consumed_at = ?, submission_id = ?
           WHERE id = ? AND consumed_at IS NULL AND submission_id IS NULL
+            AND NOT EXISTS (SELECT 1 FROM moderated_subjects WHERE subject_key = 'owner:' || ?)
         `,
-      ).bind(entry.createdAt, entry.id, gameSessionId),
+      ).bind(entry.createdAt, entry.id, gameSessionId, ownerHash),
       env.DB.prepare(
         `
           INSERT INTO rankings (id, player_name, score, game_type, island_region, created_at, owner_hash)
@@ -180,6 +186,7 @@ const commitScore = async (
           WHERE EXISTS (
             SELECT 1 FROM game_sessions WHERE id = ? AND submission_id = ?
           )
+          AND NOT EXISTS (SELECT 1 FROM moderated_subjects WHERE subject_key = 'owner:' || ?)
         `,
       ).bind(
         entry.id,
@@ -191,6 +198,7 @@ const commitScore = async (
         ownerHash,
         gameSessionId,
         entry.id,
+        ownerHash,
       ),
     ]);
   } catch (error) {
@@ -209,7 +217,8 @@ const commitScore = async (
   if (idempotent) {
     return idempotent;
   }
-  throw new HttpError(409, 'Game session has already been used.');
+  await requirePublishablePlayer(env, ownerHash);
+  throw new HttpError(409, 'Game session has already been used.', SCORE_REJECTION_CODES.SESSION_USED);
 };
 
 export const saveScore = async (
@@ -233,7 +242,10 @@ export const saveScore = async (
   if (bearerToken && playerToken && bearerToken !== playerToken) {
     throw new HttpError(400, 'Player token credentials do not match.');
   }
+  await enforceScoreSubmissionRateLimit(request, env, 'score-attempt');
   const ownerHash = await sha256Hex(`player:${bearerToken}`);
+  await requirePublishablePlayer(env, ownerHash);
+  await requireAllowedRankingName(env, playerName);
   const expected = { playerName, score, gameType, islandRegion, ownerHash };
 
   const existing = await findIdempotentResult(env, submissionId, expected);

@@ -1,53 +1,85 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
 import { Image } from 'expo-image';
 import * as Haptics from 'expo-haptics';
 import { GameMode, Island, IslandRegion } from '../types';
 import { islandAssets } from '../assets/islandAssets';
 import { MARU_GOTHIC_FONT, FONT_WEIGHT_BOLD } from '../constants/fonts';
-import { createIslandRound, getIslandRegionLabel, getIslandsForRegion } from '../domain/islands';
-import { ANSWER_FEEDBACK_MS, GAMEPLAY_RULES } from '../gameRules';
+import { createIslandRound, getIslandsForRegion, islandLabel, type IslandRound } from '../domain/islands';
+import { getIslandRegionLabel } from '../domain/islandRegions';
+import { GAMEPLAY_RULES } from '../gameRules';
+import { useAnswerCooldown } from '../hooks/useAnswerCooldown';
+import { useGameScore } from '../hooks/useGameScore';
 import { useGameTimer } from '../hooks/useGameTimer';
 import AnswerFeedback from './game/AnswerFeedback';
 import GameFrame from './game/GameFrame';
+import { useShortGameViewport } from './GameViewport';
+import { getTheme } from '../theme';
 
 const RULES = GAMEPLAY_RULES[GameMode.ISLAND];
+const IMAGE_TIMEOUT_MS = 10_000;
 
 interface IslandGameScreenProps {
-  onGameOver: (score: number) => void;
+  onGameOver: (score: number, endedAt?: number) => void;
+  onTimerStart: (startedAt: number) => void;
   region?: IslandRegion;
   hapticsEnabled?: boolean;
   darkMode?: boolean;
   onBackToHome?: () => void;
 }
 
+type PictureRound = IslandRound & { golden: boolean; loadId: number; loaded: string[]; failed: boolean };
+
+const makeQuestion = (pool: readonly Island[], loadId: number): PictureRound => ({
+  ...createIslandRound(pool),
+  golden: Math.random() < RULES.golden.chance,
+  loadId,
+  loaded: [],
+  failed: false,
+});
+
 const IslandGameScreen: React.FC<IslandGameScreenProps> = ({
   onGameOver,
+  onTimerStart,
   region = IslandRegion.ALL,
   hapticsEnabled = true,
   darkMode = false,
   onBackToHome,
 }) => {
-  const [score, setScore] = useState(0);
-  const scoreRef = useRef(0);
-  const [islands, setIslands] = useState<Island[]>([]);
-  const [correctIslandIndex, setCorrectIslandIndex] = useState(-1);
-  const [targetIslandName, setTargetIslandName] = useState('');
-  const [targetIslandPrefecture, setTargetIslandPrefecture] = useState('');
-  const [isGoldenIsland, setIsGoldenIsland] = useState(false);
-  const [feedback, setFeedback] = useState<{ index: number; type: 'correct' | 'incorrect' } | null>(null);
-  const [encouragementMessage, setEncouragementMessage] = useState<string>('');
+  const { score, scoreRef, addPoints } = useGameScore();
   const islandPool = useMemo(() => getIslandsForRegion(region), [region]);
+  const [round, setRound] = useState(() => makeQuestion(islandPool, 0));
+  const [started, setStarted] = useState(false);
+  const [feedback, setFeedback] = useState<IslandFeedback>(null);
+  const [encouragementMessage, setEncouragementMessage] = useState<string>('');
   const regionLabel = getIslandRegionLabel(region);
+  const { correctIndex: correctIslandIndex, golden: isGoldenIsland } = round;
+  const ready = !round.failed && round.loaded.length === round.choices.length;
 
-  const feedbackTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const processingClickRef = useRef(false);
-  const handleTimeExpired = useCallback(() => onGameOver(scoreRef.current), [onGameOver]);
-  const { adjustTime, gameEnded, gameEndedRef, timeLeft } = useGameTimer({
+  const handleTimeExpired = useCallback((endedAt: number) => onGameOver(scoreRef.current, endedAt), [onGameOver, scoreRef]);
+  const { adjustTime, isPlaying, gameEnded, gameEndedRef, timeLeft } = useGameTimer({
     initialTicks: RULES.initialTimeTicks,
     maximumDurationTicks: RULES.maxSessionTicks,
     onExpire: handleTimeExpired,
+    ready: started,
+    waitingForImages: !ready,
+    onStart: onTimerStart,
   });
+  const { canAnswer, tryAnswer, afterFeedback } = useAnswerCooldown(isPlaying, gameEnded, Boolean(feedback), started && ready);
+
+  useEffect(() => {
+    if (ready) {setStarted(true);}
+  }, [ready]);
+
+  useEffect(() => {
+    if (ready || round.failed) {return undefined;}
+    const loadId = round.loadId;
+    const timeout = setTimeout(() => {
+      setRound((previous) => previous.loadId === loadId && previous.loaded.length !== previous.choices.length
+        ? { ...previous, failed: true } : previous);
+    }, IMAGE_TIMEOUT_MS);
+    return () => clearTimeout(timeout);
+  }, [ready, round.failed, round.loadId]);
 
   // 応援の言葉リスト（島モード用）
   const encouragementMessages = [
@@ -65,32 +97,23 @@ const IslandGameScreen: React.FC<IslandGameScreenProps> = ({
     setFeedback(null);
     setEncouragementMessage(''); // 応援メッセージをリセット
     
-    // ゴールデン島の判定（3%の確率）
-    const shouldBeGolden = Math.random() < RULES.golden.chance;
-    setIsGoldenIsland(shouldBeGolden);
-    
-    const round = createIslandRound(islandPool);
-    
-    setIslands(round.choices);
-    setCorrectIslandIndex(round.correctIndex);
-    setTargetIslandName(round.targetIsland.name);
-    setTargetIslandPrefecture(round.targetIsland.prefecture);
+    const next = makeQuestion(islandPool, 0);
+    setRound((previous) => ({ ...next, loadId: previous.loadId + 1 }));
   }, [gameEndedRef, islandPool]);
 
-  useEffect(() => {
-    generateNewIslands();
-    
-    return () => {
-      if (feedbackTimeoutRef.current) {
-        clearTimeout(feedbackTimeoutRef.current);
-      }
-    };
-  }, [generateNewIslands]);
+  const updateImage = (loadId: number, islandId: string, failed: boolean) => {
+    setRound((previous) => {
+      if (previous.loadId !== loadId || previous.failed || previous.loaded.includes(islandId)) {return previous;}
+      return failed ? { ...previous, failed: true } : { ...previous, loaded: [...previous.loaded, islandId] };
+    });
+  };
+
+  const retryImages = () => setRound((previous) => ({
+    ...previous, loadId: previous.loadId + 1, loaded: [], failed: false,
+  }));
 
   const handleChoice = (index: number) => {
-    if (feedback || processingClickRef.current || gameEnded || gameEndedRef.current) {return;}
-    
-    processingClickRef.current = true;
+    if (!tryAnswer()) {return;}
 
     const isCorrect = index === correctIslandIndex;
 
@@ -102,13 +125,8 @@ const IslandGameScreen: React.FC<IslandGameScreenProps> = ({
         points = RULES.golden.points;
         bonusTicks += RULES.golden.timeBonusTicks;
       }
+      addPoints(points);
       adjustTime(bonusTicks);
-      
-      setScore(prevScore => {
-        const newScore = prevScore + points;
-        scoreRef.current = newScore;
-        return newScore;
-      });
       setFeedback({ index, type: 'correct' });
       // 応援メッセージをランダムに選択
       const randomMessage = encouragementMessages[Math.floor(Math.random() * encouragementMessages.length)];
@@ -116,9 +134,9 @@ const IslandGameScreen: React.FC<IslandGameScreenProps> = ({
       // ハプティックフィードバック（正解）
       if (hapticsEnabled) {
         if (isGoldenIsland) {
-          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
         } else {
-          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+          void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
         }
       }
     } else {
@@ -126,18 +144,14 @@ const IslandGameScreen: React.FC<IslandGameScreenProps> = ({
       setFeedback({ index, type: 'incorrect' });
       // ハプティックフィードバック（不正解）
       if (hapticsEnabled) {
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => undefined);
       }
     }
     
-    feedbackTimeoutRef.current = setTimeout(() => {
-      if (!gameEndedRef.current) {
-        processingClickRef.current = false;
-        generateNewIslands();
-      }
-    }, ANSWER_FEEDBACK_MS);
+    afterFeedback(generateNewIslands);
   };
 
+  const shortScreen = useShortGameViewport();
   return (
     <GameFrame
       mode={GameMode.ISLAND}
@@ -150,79 +164,124 @@ const IslandGameScreen: React.FC<IslandGameScreenProps> = ({
       context={(
         <Text
           accessibilityLabel={`出題エリア、${regionLabel}、${islandPool.length}島`}
-          style={[styles.regionLabel, darkMode && styles.regionLabelDark]}
+          style={[styles.regionLabel, shortScreen && styles.regionLabelShort, darkMode && styles.regionLabelDark]}
         >
           {regionLabel}・{islandPool.length}島
         </Text>
       )}
     >
-      <View style={styles.gameArea}>
-        {isGoldenIsland ? (
-          <>
-            <View style={styles.questionContainer}>
-              <Text style={[styles.questionText, darkMode && styles.questionTextDark]}>
-                ✨ ゴールデン{targetIslandName}{targetIslandPrefecture ? `（${targetIslandPrefecture}）` : ''}
-              </Text>
-              <Text style={[styles.questionText, darkMode && styles.questionTextDark]}>
-                はどっち？ ✨
-              </Text>
-            </View>
-            <Text style={[styles.pointsText, darkMode && styles.pointsTextDark]}>
-              🏆 3点ゲット！
-            </Text>
-          </>
-        ) : (
-          <View style={styles.questionContainer}>
-            <Text style={[styles.questionTextNormal, darkMode && styles.questionTextNormalDark]}>
-              {targetIslandName}{targetIslandPrefecture ? `（${targetIslandPrefecture}）` : ''}
-            </Text>
-            <Text style={[styles.questionTextNormal, darkMode && styles.questionTextNormalDark]}>
-              はどっち？
-            </Text>
-          </View>
-        )}
-        <View style={styles.choicesContainer}>
-          {islands.map((island, index) => {
-            // ゴールデン島の時、正解の島の画像をゴールデン色に変更
-            const isGoldenIslandImage = isGoldenIsland && index === correctIslandIndex;
-            
-            return (
-              <TouchableOpacity
-                key={island.id}
-                accessibilityRole="button"
-                accessibilityLabel={`選択肢${index + 1}、${island.name}の島影`}
-                accessibilityState={{ disabled: Boolean(feedback) || gameEnded }}
-                onPress={() => handleChoice(index)}
-                disabled={!!feedback || gameEnded}
-                style={[
-                  styles.choiceButton,
-                  darkMode && styles.choiceButtonDark,
-                  feedback && feedback.index !== index && styles.choiceButtonInactive,
-                  gameEnded && styles.choiceButtonInactive,
-                ]}
-              >
-                <Image 
-                  accessible={false}
-                  alt={`${island.name}の島影`}
-                  accessibilityLabel={`${island.name}の島影`}
-                  source={islandAssets[island.file]}
-                  style={styles.choiceImage}
-                  contentFit="contain"
-                  tintColor={isGoldenIslandImage ? '#fbbf24' : undefined}
-                />
-              </TouchableOpacity>
-            );
-          })}
-        </View>
-        <AnswerFeedback
-          mode={GameMode.ISLAND}
-          feedbackType={feedback?.type ?? null}
-          encouragementMessage={encouragementMessage}
-          penaltyTicks={RULES.penaltyTicks}
-          darkMode={darkMode}
-        />
-      </View>
+      <IslandQuestion
+        round={round} ready={ready} canAnswer={canAnswer} gameEnded={gameEnded} feedback={feedback}
+        encouragementMessage={encouragementMessage} darkMode={darkMode} shortScreen={shortScreen}
+        handleChoice={handleChoice} updateImage={updateImage} retryImages={retryImages}
+      />
     </GameFrame>
+  );
+};
+
+type IslandFeedback = { index: number; type: 'correct' | 'incorrect' } | null;
+type IslandQuestionProps = {
+  round: PictureRound;
+  ready: boolean;
+  canAnswer: boolean;
+  gameEnded: boolean;
+  feedback: IslandFeedback;
+  encouragementMessage: string;
+  darkMode: boolean;
+  shortScreen: boolean;
+  handleChoice: (index: number) => void;
+  updateImage: (loadId: number, islandId: string, failed: boolean) => void;
+  retryImages: () => void;
+};
+
+const IslandQuestion = ({
+  round, ready, canAnswer, gameEnded, feedback, encouragementMessage, darkMode, shortScreen,
+  handleChoice, updateImage, retryImages,
+}: IslandQuestionProps) => {
+  const { choices: islands, correctIndex: correctIslandIndex, targetIsland, golden: isGoldenIsland } = round;
+  const theme = getTheme(darkMode);
+  const showBonusLine = isGoldenIsland && !shortScreen;
+  const compactBonus = isGoldenIsland && shortScreen;
+  const questionSuffix = compactBonus ? '　+3点' : showBonusLine ? ' ✨' : '';
+  const questionStyle = [styles.questionText, shortScreen && styles.questionTextShort, darkMode && styles.questionTextDark];
+
+  return (
+  <View style={[styles.gameArea, shortScreen && styles.gameAreaShort]}>
+    <View
+      aria-live="polite"
+      role="status"
+      style={[styles.questionContainer, shortScreen && styles.questionContainerShort]}
+    >
+      <Text style={questionStyle}>
+        {showBonusLine ? '✨ ゴールデン' : ''}{islandLabel(targetIsland)}
+      </Text>
+      <Text style={questionStyle}>
+        はどっち？{questionSuffix}
+      </Text>
+    </View>
+    {showBonusLine && (
+      <Text style={[styles.pointsText, darkMode && styles.pointsTextDark]}>
+        🏆 3点ゲット！
+      </Text>
+    )}
+    <View style={styles.choicesContainer}>
+      {islands.map((island, index) => {
+        // ゴールデン島の時、正解の島の画像をゴールデン色に変更
+        const isGoldenIslandImage = isGoldenIsland && index === correctIslandIndex;
+        const silhouette = `${islandLabel(island)}の島影`;
+
+        return (
+          <TouchableOpacity
+            key={index}
+            accessibilityRole="button"
+            accessibilityLabel={`選択肢${index + 1}、${silhouette}`}
+            accessibilityState={{ disabled: !canAnswer }}
+            onPress={() => handleChoice(index)}
+            disabled={!canAnswer}
+            style={[
+              styles.choiceButton,
+              shortScreen && styles.choiceButtonShort,
+              darkMode && styles.choiceButtonDark,
+              feedback && feedback.index !== index && styles.choiceButtonInactive,
+              gameEnded && styles.choiceButtonInactive,
+            ]}
+          >
+            <Image
+              key={round.loadId}
+              accessible={false}
+              alt={silhouette}
+              accessibilityLabel={silhouette}
+              source={islandAssets[island.file]}
+              style={styles.choiceImage}
+              contentFit="contain"
+              tintColor={isGoldenIslandImage ? (darkMode ? '#fbbf24' : '#996000') : (darkMode ? undefined : '#08734f')}
+              onLoad={() => updateImage(round.loadId, island.id, false)}
+              onError={() => updateImage(round.loadId, island.id, true)}
+            />
+          </TouchableOpacity>
+        );
+      })}
+    </View>
+    {ready ? <AnswerFeedback
+      mode={GameMode.ISLAND}
+      feedbackType={feedback?.type ?? null}
+      encouragementMessage={encouragementMessage}
+      penaltyTicks={RULES.penaltyTicks}
+      darkMode={darkMode}
+    /> : (
+      <View style={[styles.imageStatus, shortScreen && styles.imageStatusShort]}>
+        <Text accessibilityLiveRegion="polite" style={{ color: round.failed ? theme.danger : theme.textMuted }}>
+          {round.failed ? '島影を読み込めませんでした。' : '島影を読み込み中…'}
+        </Text>
+        {round.failed && (
+          <TouchableOpacity accessibilityRole="button" onPress={retryImages}
+            style={[styles.retry, { borderColor: theme.border, backgroundColor: theme.surfaceMuted }]}>
+            <Text style={{ color: theme.text }}>島影を再読み込み</Text>
+          </TouchableOpacity>
+        )}
+      </View>
+    )}
+  </View>
   );
 };
 
@@ -239,15 +298,18 @@ const styles = StyleSheet.create({
   regionLabelDark: {
     color: '#93c5fd',
   },
+  regionLabelShort: { marginBottom: 4 },
   gameArea: {
     alignItems: 'center',
     justifyContent: 'center',
     minHeight: 300,
   },
+  gameAreaShort: { minHeight: 0 },
   questionContainer: {
     alignItems: 'center',
     marginBottom: 32,
   },
+  questionContainerShort: { marginBottom: 8 },
   questionText: {
     fontSize: 24,
     fontWeight: FONT_WEIGHT_BOLD,
@@ -255,13 +317,7 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     fontFamily: MARU_GOTHIC_FONT,
   },
-  questionTextNormal: {
-    fontSize: 24,
-    fontWeight: FONT_WEIGHT_BOLD,
-    color: '#374151',
-    textAlign: 'center',
-    fontFamily: MARU_GOTHIC_FONT,
-  },
+  questionTextShort: { fontSize: 20, lineHeight: 26 },
   pointsText: {
     fontSize: 18,
     fontWeight: FONT_WEIGHT_BOLD,
@@ -289,6 +345,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     padding: 16,
   },
+  choiceButtonShort: { maxWidth: 112, padding: 8 },
   choiceButtonInactive: {
     opacity: 0.5,
   },
@@ -296,10 +353,10 @@ const styles = StyleSheet.create({
     width: '100%',
     height: '100%',
   },
+  imageStatus: { alignItems: 'center', justifyContent: 'center', gap: 4, marginTop: 16, minHeight: 44, width: '100%' },
+  imageStatusShort: { marginTop: 8, minHeight: 24 },
+  retry: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 12, borderWidth: 1, borderRadius: 6 },
   questionTextDark: {
-    color: '#f9fafb',
-  },
-  questionTextNormalDark: {
     color: '#f9fafb',
   },
   choiceButtonDark: {

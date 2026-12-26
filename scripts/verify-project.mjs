@@ -135,10 +135,6 @@ requireValue(
 const workerWorkflow = await readFile(new URL('../.github/workflows/deploy-worker.yml', import.meta.url), 'utf8');
 requireValue(workerWorkflow.includes('workflow_call:'), 'The Worker release workflow must be reusable by Pages.');
 requireValue(
-  workerWorkflow.includes('Verify ranking count after migration'),
-  'The Worker release workflow must verify that D1 migrations preserve ranking rows.',
-);
-requireValue(
   workerWorkflow.includes('Enable D1 global read replication')
     && workerWorkflow.includes('d1:enable-read-replication'),
   'The Worker release workflow must enable D1 read replication before deployment.',

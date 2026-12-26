@@ -58,6 +58,24 @@ export const extractJavaScriptPaths = (html) => {
   )];
 };
 
+export const getStartupScriptUrls = (html, pageUrl) => {
+  const base = new URL(pageUrl);
+  if (!base.pathname.endsWith('/')) {base.pathname += '/';}
+  const urls = extractJavaScriptPaths(html).map((source) => new URL(source, base));
+  if (urls.some((url) => url.origin !== base.origin || !url.pathname.startsWith(base.pathname))) {
+    throw new Error('A startup script is outside the application path.');
+  }
+  return urls;
+};
+
+export const hasFaviconHeader = (bytes) => {
+  if (bytes.length < 100 || bytes[0] !== 0 || bytes[1] !== 0 || bytes[2] !== 1 || bytes[3] !== 0) {
+    return false;
+  }
+  const count = bytes[4] + bytes[5] * 256;
+  return count > 0 && 6 + count * 16 <= bytes.length;
+};
+
 export const hasHealthyJavaScriptBundles = (bundles, minimumTotalBytes = 100_000) => (
   Array.isArray(bundles)
   && bundles.length > 0

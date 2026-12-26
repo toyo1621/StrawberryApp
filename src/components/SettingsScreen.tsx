@@ -1,9 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
-  ActivityIndicator,
   ScrollView,
   StyleSheet,
-  Switch,
   Text,
   TouchableOpacity,
   View,
@@ -14,40 +12,30 @@ import {
   MARU_GOTHIC_FONT,
 } from '../constants/fonts';
 import {
-  DEFAULT_SETTINGS,
-  loadSettings,
   updateSettings,
   type AppSettings,
 } from '../services/settingsService';
 import { getTheme } from '../theme';
 import StatusBanner from './ui/StatusBanner';
+import ScreenHeading from './ui/ScreenHeading';
+import BlockedPlayers from './ranking/BlockedPlayers';
+import SettingsToggle from './ui/SettingsToggle';
 
 type SettingsScreenProps = {
   onBack: () => void;
   onSettingsChanged?: (settings: AppSettings) => void | Promise<void>;
-  darkMode?: boolean;
+  settings: AppSettings;
 };
 
 const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onBack,
   onSettingsChanged,
-  darkMode = false,
+  settings,
 }) => {
-  const [settings, setSettings] = useState<AppSettings>({ ...DEFAULT_SETTINGS });
-  const [isLoading, setIsLoading] = useState(true);
   const [savingKey, setSavingKey] = useState<keyof AppSettings | null>(null);
   const [error, setError] = useState('');
+  const { darkMode } = settings;
   const theme = getTheme(darkMode);
-
-  useEffect(() => {
-    loadSettings()
-      .then(setSettings)
-      .catch((loadError) => {
-        console.error('Failed to load settings:', loadError);
-        setError('設定を読み込めませんでした。');
-      })
-      .finally(() => setIsLoading(false));
-  }, []);
 
   const persistSetting = async (
     key: keyof AppSettings,
@@ -58,35 +46,37 @@ const SettingsScreen: React.FC<SettingsScreenProps> = ({
       return;
     }
     setSavingKey(key);
-    let nextSettings: AppSettings;
+    let relatedUpdateError: unknown;
+    let relatedUpdateFailed = false;
+    let cleanupBeforeEnableFailed = false;
     try {
-      nextSettings = await updateSettings({ [key]: value });
-      setSettings(nextSettings);
+      await updateSettings({ [key]: value }, {
+        beforeWrite: async (current, next) => {
+          if (!current.onlineRankingsEnabled && next.onlineRankingsEnabled) {
+            try {await onSettingsChanged?.(current);} catch (error) {cleanupBeforeEnableFailed = true; throw error;}
+          }
+        },
+        afterWrite: async (savedSettings) => {
+          try {await onSettingsChanged?.(savedSettings);} catch (error) {relatedUpdateFailed = true; relatedUpdateError = error;}
+        },
+      });
       setError('');
     } catch (saveError) {
       console.error(`Failed to update ${key}:`, saveError);
-      setError(failureMessage);
+      setError(cleanupBeforeEnableFailed
+        ? '送信待ちを解除できなかったため、オンラインランキングを再開できませんでした。'
+        : failureMessage);
       setSavingKey(null);
       return;
     }
-    try {
-      await onSettingsChanged?.(nextSettings);
-    } catch (relatedUpdateError) {
+    if (relatedUpdateFailed) {
       console.error(`Failed to apply related changes for ${key}:`, relatedUpdateError);
-      setError('設定は保存しましたが、関連する端末データを更新できませんでした。');
-    } finally {
-      setSavingKey(null);
+      setError(key === 'onlineRankingsEnabled' && !value
+        ? '設定はオフにしましたが、送信待ちを解除できませんでした。'
+        : '設定は保存しましたが、関連する端末データを更新できませんでした。');
     }
+    setSavingKey(null);
   };
-
-  if (isLoading) {
-    return (
-      <View style={[styles.loadingScreen, { backgroundColor: theme.background }]}>
-        <ActivityIndicator accessibilityLabel="設定を読み込み中" color={theme.focus} />
-        <Text accessibilityLiveRegion="polite" style={[styles.loadingText, { color: theme.textMuted }]}>読み込み中</Text>
-      </View>
-    );
-  }
 
   const switchDisabled = savingKey !== null;
 
@@ -97,7 +87,7 @@ const SettingsScreen: React.FC<SettingsScreenProps> = ({
       showsVerticalScrollIndicator={false}
     >
       <View style={[styles.surface, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-        <Text accessibilityRole="header" aria-level={1} style={[styles.title, { color: theme.text }]}>設定</Text>
+        <ScreenHeading style={[styles.title, { color: theme.text }]}>設定</ScreenHeading>
 
         {error && <StatusBanner message={error} onDismiss={() => setError('')} darkMode={darkMode} />}
 
@@ -105,12 +95,15 @@ const SettingsScreen: React.FC<SettingsScreenProps> = ({
           <View style={[styles.settingItem, { borderBottomColor: theme.border }]}>
             <View style={styles.settingCopy}>
               <Text style={[styles.settingTitle, { color: theme.text }]}>オンラインランキング</Text>
-              <Text style={[styles.settingDescription, { color: theme.textMuted }]}>オフにすると端末保存だけに切り替え、公開送信待ちも解除します</Text>
+              <Text nativeID="ranking-setting-description" style={[styles.settingDescription, { color: theme.textMuted }]}>
+                オフ時は新規送信を停止。送信待ちを解除し、公開済みの記録は残します。
+              </Text>
             </View>
-            <Switch
-              accessibilityLabel="オンラインランキングへ参加"
-              accessibilityHint="スコアを公開ランキングへ送信するか切り替えます"
-              accessibilityState={{ disabled: switchDisabled, busy: savingKey === 'onlineRankingsEnabled' }}
+            <SettingsToggle
+              label="オンラインランキングへ参加"
+              hint="オフ時は新規送信を停止。送信待ちを解除し、公開済みの記録は残します。"
+              descriptionId="ranking-setting-description"
+              busy={savingKey === 'onlineRankingsEnabled'}
               disabled={switchDisabled}
               value={settings.onlineRankingsEnabled}
               onValueChange={(value) => persistSetting(
@@ -118,20 +111,20 @@ const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 value,
                 'オンラインランキング設定を保存できませんでした。',
               )}
-              trackColor={{ false: '#9ca3af', true: '#ec4899' }}
-              thumbColor="#ffffff"
+              activeColor="#be185d"
             />
           </View>
 
           <View style={[styles.settingItem, { borderBottomColor: theme.border }]}>
             <View style={styles.settingCopy}>
               <Text style={[styles.settingTitle, { color: theme.text }]}>ダークモード</Text>
-              <Text style={[styles.settingDescription, { color: theme.textMuted }]}>画面を暗いテーマに変更します</Text>
+              <Text nativeID="dark-setting-description" style={[styles.settingDescription, { color: theme.textMuted }]}>画面を暗いテーマに変更します</Text>
             </View>
-            <Switch
-              accessibilityLabel="ダークモード"
-              accessibilityHint="画面の配色を暗いテーマに切り替えます"
-              accessibilityState={{ disabled: switchDisabled, busy: savingKey === 'darkMode' }}
+            <SettingsToggle
+              label="ダークモード"
+              hint="画面の配色を暗いテーマに切り替えます"
+              descriptionId="dark-setting-description"
+              busy={savingKey === 'darkMode'}
               disabled={switchDisabled}
               value={settings.darkMode}
               onValueChange={(value) => persistSetting(
@@ -139,20 +132,20 @@ const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 value,
                 'ダークモード設定を保存できませんでした。',
               )}
-              trackColor={{ false: '#9ca3af', true: '#ec4899' }}
-              thumbColor="#ffffff"
+              activeColor="#be185d"
             />
           </View>
 
           <View style={[styles.settingItem, { borderBottomColor: theme.border }]}>
             <View style={styles.settingCopy}>
               <Text style={[styles.settingTitle, { color: theme.text }]}>振動フィードバック</Text>
-              <Text style={[styles.settingDescription, { color: theme.textMuted }]}>正解と不正解を振動で知らせます</Text>
+              <Text nativeID="haptics-setting-description" style={[styles.settingDescription, { color: theme.textMuted }]}>正誤を振動で知らせます</Text>
             </View>
-            <Switch
-              accessibilityLabel="振動フィードバック"
-              accessibilityHint="正解と不正解を振動で知らせます"
-              accessibilityState={{ disabled: switchDisabled, busy: savingKey === 'hapticsEnabled' }}
+            <SettingsToggle
+              label="振動フィードバック"
+              hint="正解と不正解を振動で知らせます"
+              descriptionId="haptics-setting-description"
+              busy={savingKey === 'hapticsEnabled'}
               disabled={switchDisabled}
               value={settings.hapticsEnabled}
               onValueChange={(value) => persistSetting(
@@ -160,12 +153,12 @@ const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 value,
                 '振動設定を保存できませんでした。',
               )}
-              trackColor={{ false: '#9ca3af', true: '#3b82f6' }}
-              thumbColor="#ffffff"
+              activeColor="#2563eb"
             />
           </View>
         </View>
 
+        <BlockedPlayers darkMode={darkMode} />
         <TouchableOpacity
           accessibilityRole="button"
           accessibilityLabel="前の画面に戻る"
@@ -180,8 +173,6 @@ const SettingsScreen: React.FC<SettingsScreenProps> = ({
 };
 
 const styles = StyleSheet.create({
-  loadingScreen: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10 },
-  loadingText: { fontFamily: MARU_GOTHIC_FONT, fontSize: 14 },
   scrollView: { flex: 1 },
   scrollContent: {
     flexGrow: 1,

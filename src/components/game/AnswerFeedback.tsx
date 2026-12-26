@@ -4,6 +4,7 @@ import { FONT_WEIGHT_BOLD, MARU_GOTHIC_FONT } from '../../constants/fonts';
 import { GAME_MODE_CONFIG } from '../../gameConfig';
 import { ticksToSeconds } from '../../gameRules';
 import { GameMode } from '../../types';
+import { useShortGameViewport } from '../GameViewport';
 
 type AnswerFeedbackProps = {
   mode: GameMode;
@@ -21,9 +22,10 @@ const AnswerFeedback: React.FC<AnswerFeedbackProps> = ({
   darkMode,
 }) => {
   const config = GAME_MODE_CONFIG[mode];
+  const shortScreen = useShortGameViewport();
 
   return (
-    <View style={styles.container}>
+    <View style={[styles.container, shortScreen && styles.containerShort]}>
       {feedbackType === 'incorrect' ? (
         <Text accessibilityLiveRegion="assertive" style={[styles.message, { color: darkMode ? '#fecaca' : '#b91c1c' }]}>
           不正解。残り時間が{ticksToSeconds(penaltyTicks)}秒減りました。
@@ -48,6 +50,7 @@ const styles = StyleSheet.create({
     minHeight: 44,
     width: '100%',
   },
+  containerShort: { marginTop: 8, minHeight: 24 },
   message: {
     fontSize: 16,
     lineHeight: 22,

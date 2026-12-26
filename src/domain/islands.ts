@@ -1,22 +1,7 @@
 import { ISLANDS } from '../data/islands';
 import { Island, IslandRegion } from '../types';
 
-export type IslandRegionOption = {
-  value: IslandRegion;
-  label: string;
-};
-
-export const ISLAND_REGION_OPTIONS: readonly IslandRegionOption[] = [
-  { value: IslandRegion.ALL, label: '日本全国' },
-  { value: IslandRegion.HOKKAIDO_TOHOKU, label: '北海道・東北' },
-  { value: IslandRegion.KANTO, label: '関東' },
-  { value: IslandRegion.CHUBU_KINKI, label: '中部・近畿' },
-  { value: IslandRegion.CHUGOKU, label: '中国' },
-  { value: IslandRegion.SHIKOKU, label: '四国' },
-  { value: IslandRegion.KYUSHU_NORTH, label: '九州北部' },
-  { value: IslandRegion.KYUSHU_SOUTH, label: '九州南部' },
-  { value: IslandRegion.OKINAWA, label: '沖縄' },
-];
+export const islandLabel = (island: Island): string => `${island.name}（${island.prefecture}）`;
 
 export const getIslandsForRegion = (region: IslandRegion): readonly Island[] => (
   region === IslandRegion.ALL
@@ -27,12 +12,6 @@ export const getIslandsForRegion = (region: IslandRegion): readonly Island[] => 
           || island.region === IslandRegion.KYUSHU_SOUTH
         ))
     : ISLANDS.filter((island) => island.region === region)
-);
-
-export const getIslandRegionLabel = (region: IslandRegion): string => (
-  region === IslandRegion.KYUSHU
-    ? '旧九州'
-    : ISLAND_REGION_OPTIONS.find((option) => option.value === region)?.label ?? '日本全国'
 );
 
 export type IslandRound = {

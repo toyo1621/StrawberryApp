@@ -1,21 +1,26 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { FONT_WEIGHT_BOLD, MARU_GOTHIC_FONT } from '../constants/fonts';
-import { getIslandRegionLabel } from '../domain/islands';
+import { getIslandRegionLabel } from '../domain/islandRegions';
 import { getRankingPositionByEntryId } from '../domain/rankings';
 import { GAME_MODE_CONFIG } from '../gameConfig';
-import { fetchRankingsForModeWithStatus } from '../services/rankingService';
+import type { GameResultOutcome } from '../services/gameResultService';
 import { getTheme } from '../theme';
-import { GameMode, IslandRegion, RankingEntry, RankingPeriod } from '../types';
+import { GameMode, IslandRegion, RankingPeriod } from '../types';
 import PeriodTabs from './ranking/PeriodTabs';
 import RankingList from './ranking/RankingList';
 import StatusBanner from './ui/StatusBanner';
+import ScreenHeading from './ui/ScreenHeading';
+import { useLeaderboard } from '../hooks/useLeaderboard';
+import LeaderboardStatus from './ranking/LeaderboardStatus';
+import { useShortGameViewport } from './GameViewport';
 
 type GameOverScreenProps = {
-  ranking: RankingEntry[];
+  result: GameResultOutcome | null;
+  rankingRevision: number;
   gameMode: GameMode;
   islandRegion: IslandRegion;
-  currentPlayer: { id: string | null; name: string; score: number };
+  score: number;
   onPlayAgain: () => void;
   onGoHome: () => void;
   error?: string | null;
@@ -27,123 +32,102 @@ type GameOverScreenProps = {
   isSavingScore?: boolean;
 };
 
+const useResultLeaderboard = (
+  gameMode: GameMode,
+  rankingRegion: IslandRegion,
+  isSavingScore: boolean,
+  revision: number,
+) => {
+  const [selectedPeriod, changePeriod] = useState(RankingPeriod.ALL);
+  const leaderboard = useLeaderboard(gameMode, rankingRegion, selectedPeriod, revision, {
+    enabled: !isSavingScore, requireFresh: true,
+  });
+  return { ...leaderboard, selectedPeriod, changePeriod };
+};
+
+const resultLabel = (
+  result: GameResultOutcome | null,
+  isSavingScore: boolean,
+  leaderboard: ReturnType<typeof useResultLeaderboard>,
+  score: number,
+): string => {
+  if (isSavingScore) {return 'スコアを保存中';}
+  if (result?.publication === 'local') {return result.publicationUnconfirmed ? '公開の成否は未確認' : '端末履歴のみ';}
+  if (!result) {return score === 0 ? 'ランキング未送信' : '公開順位を確認できません';}
+  const rank = leaderboard.state === 'current' ? getRankingPositionByEntryId(leaderboard.entries, result.entry.id) : null;
+  if (result.publication === 'pending' && !rank) {return '送信待ちとして保存';}
+  if (leaderboard.isLoading) {return 'ランキングを読み込み中';}
+  if (leaderboard.state !== 'current') {return '公開順位を確認できません';}
+  if (!rank && result.publication === 'published') {
+    const best = leaderboard.entries.find((entry) => entry.isCurrentPlayer);
+    const bestRank = getRankingPositionByEntryId(leaderboard.entries, best?.id ?? null);
+    if (bestRank) {return `${leaderboard.selectedPeriod === RankingPeriod.ALL ? '自己最高' : '選択期間の自己最高'} ${bestRank}位`;}
+  }
+  return rank ? `${leaderboard.selectedPeriod === RankingPeriod.ALL ? '全体' : '選択期間'} ${rank}位` : '上位30位に未掲載';
+};
+
 const GameOverScreen: React.FC<GameOverScreenProps> = ({
-  ranking,
-  gameMode,
-  islandRegion,
-  currentPlayer,
-  onPlayAgain,
-  onGoHome,
-  error,
-  onDismissError,
-  notice,
-  onDismissNotice,
-  darkMode = false,
-  isPreparingGame = false,
-  isSavingScore = false,
+  result, rankingRevision, gameMode, islandRegion, score, onPlayAgain, onGoHome, error, onDismissError,
+  notice, onDismissNotice, darkMode = false, isPreparingGame = false, isSavingScore = false,
 }) => {
-  const [selectedPeriod, setSelectedPeriod] = useState(RankingPeriod.ALL);
-  const [periodRanking, setPeriodRanking] = useState<RankingEntry[]>([]);
-  const [isLoadingPeriod, setIsLoadingPeriod] = useState(false);
-  const [periodError, setPeriodError] = useState('');
+  const layout = useShortGameViewport() ? shortLayout : standardLayout;
   const theme = getTheme(darkMode);
   const config = GAME_MODE_CONFIG[gameMode];
   const accent = darkMode ? config.accentDark : config.accent;
   const actionAccent = config.accent;
   const rankingRegion = gameMode === GameMode.ISLAND ? islandRegion : IslandRegion.ALL;
   const islandRegionLabel = getIslandRegionLabel(rankingRegion);
-
-  useEffect(() => {
-    let active = true;
-    if (selectedPeriod === RankingPeriod.ALL) {
-      setPeriodRanking([]);
-      setPeriodError('');
-      setIsLoadingPeriod(false);
-      return () => {
-        active = false;
-      };
-    }
-
-    setIsLoadingPeriod(true);
-    setPeriodError('');
-    fetchRankingsForModeWithStatus(gameMode, selectedPeriod, rankingRegion)
-      .then((result) => {
-        if (active) {
-          setPeriodRanking(result.entries);
-          if (result.stale) {
-            setPeriodError('通信できないため端末に保存したランキングを表示しています。');
-          }
-        }
-      })
-      .catch(() => {
-        if (active) {
-          setPeriodRanking([]);
-          setPeriodError('期間別ランキングを取得できませんでした。');
-        }
-      })
-      .finally(() => {
-        if (active) {setIsLoadingPeriod(false);}
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [gameMode, rankingRegion, selectedPeriod]);
-
-  const currentRanking = selectedPeriod === RankingPeriod.ALL ? ranking : periodRanking;
-  const rank = useMemo(
-    () => getRankingPositionByEntryId(currentRanking, currentPlayer.id),
-    [currentPlayer.id, currentRanking],
-  );
-  const rankingResultLabel = isSavingScore
-    ? 'ランキング反映中'
-    : rank ? `${selectedPeriod === RankingPeriod.ALL ? '全体' : '選択期間'} ${rank}位` : '上位30位に未掲載';
+  const leaderboard = useResultLeaderboard(gameMode, rankingRegion, isSavingScore, rankingRevision);
+  const { entries, isLoading, selectedPeriod, changePeriod } = leaderboard;
+  const rankingResultLabel = resultLabel(result, isSavingScore, leaderboard, score);
 
   return (
     <ScrollView
       style={[styles.scrollView, { backgroundColor: theme.background }]}
-      contentContainerStyle={styles.scrollContent}
+      contentContainerStyle={[styles.scrollContent, layout.scrollContent]}
       showsVerticalScrollIndicator={false}
     >
-      <View style={[styles.surface, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+      <View style={[styles.surface, layout.surface, { backgroundColor: theme.surface, borderColor: theme.border }]}>
         <View style={styles.header}>
-          <Text accessibilityRole="header" aria-level={1} style={[styles.title, { color: theme.text }]}>ゲーム終了</Text>
+          <ScreenHeading style={[styles.title, { color: theme.text }]}>ゲーム終了</ScreenHeading>
           <Text style={[styles.modeLabel, { color: accent }]}>
             {config.emoji} {config.shortLabel}モード
             {gameMode === GameMode.ISLAND ? `・${islandRegionLabel}` : ''}
           </Text>
           <Text
             accessibilityLiveRegion="polite"
-            accessibilityLabel={`今回のスコアは${currentPlayer.score}${config.unit}です`}
-            style={[styles.score, { color: accent }]}
+            accessibilityLabel={`今回のスコアは${score}${config.unit}です`}
+            style={[styles.score, layout.score, { color: accent }]}
           >
-            {currentPlayer.score}<Text style={styles.scoreUnit}> {config.unit}</Text>
+            {score}<Text style={styles.scoreUnit}> {config.unit}</Text>
           </Text>
-          <Text style={[styles.resultText, { color: theme.textMuted }]}>{rankingResultLabel}</Text>
+          <Text accessibilityLiveRegion="polite" style={[styles.resultText, { color: theme.textMuted }]}>{rankingResultLabel}</Text>
         </View>
 
-        <View style={styles.rankingSection}>
-          <Text accessibilityRole="header" aria-level={2} style={[styles.sectionTitle, { color: theme.text }]}>
-            {gameMode === GameMode.ISLAND ? `${islandRegionLabel}ランキング` : `${config.rankingTitle}ランキング`}
-          </Text>
-          <PeriodTabs
-            value={selectedPeriod}
-            onChange={setSelectedPeriod}
-            accent={actionAccent}
-            darkMode={darkMode}
-          />
-          <RankingList
-            entries={currentRanking}
-            unit={config.unit}
-            accent={accent}
-            loading={isLoadingPeriod}
-            limit={30}
-            highlightedEntryId={currentPlayer.id}
-            darkMode={darkMode}
-          />
-          {periodError && <StatusBanner message={periodError} darkMode={darkMode} />}
+        <View style={[styles.actions, layout.actions]}>
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel={`${config.shortLabel}モードをもう一度遊ぶ`}
+            accessibilityState={{ disabled: isPreparingGame || isSavingScore, busy: isPreparingGame }}
+            disabled={isPreparingGame || isSavingScore}
+            onPress={onPlayAgain}
+            style={[styles.primaryButton, layout.action, { backgroundColor: actionAccent, opacity: isPreparingGame ? 0.65 : 1 }]}
+          >
+            <Text style={styles.primaryButtonText}>{isPreparingGame ? '準備中...' : 'もう一度遊ぶ'}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel="ホームに戻る"
+            accessibilityState={{ disabled: isPreparingGame || isSavingScore }}
+            disabled={isPreparingGame || isSavingScore}
+            onPress={onGoHome}
+            style={[styles.secondaryButton, layout.action, { backgroundColor: theme.surfaceMuted, borderColor: theme.border }]}
+          >
+            <Text style={[styles.secondaryButtonText, { color: theme.text }]}>ホームに戻る</Text>
+          </TouchableOpacity>
         </View>
 
+        {error && <StatusBanner message={error} onDismiss={onDismissError} darkMode={darkMode} />}
         {notice && (
           <StatusBanner
             message={notice}
@@ -152,27 +136,27 @@ const GameOverScreen: React.FC<GameOverScreenProps> = ({
             darkMode={darkMode}
           />
         )}
-        {error && <StatusBanner message={error} onDismiss={onDismissError} darkMode={darkMode} />}
-
-        <View style={styles.actions}>
-          <TouchableOpacity
-            accessibilityRole="button"
-            accessibilityLabel={`${config.shortLabel}モードをもう一度遊ぶ`}
-            accessibilityState={{ disabled: isPreparingGame, busy: isPreparingGame }}
-            disabled={isPreparingGame}
-            onPress={onPlayAgain}
-            style={[styles.primaryButton, { backgroundColor: actionAccent, opacity: isPreparingGame ? 0.65 : 1 }]}
-          >
-            <Text style={styles.primaryButtonText}>{isPreparingGame ? '準備中...' : 'もう一度遊ぶ'}</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            accessibilityRole="button"
-            accessibilityLabel="ホームに戻る"
-            onPress={onGoHome}
-            style={[styles.secondaryButton, { backgroundColor: theme.surfaceMuted, borderColor: theme.border }]}
-          >
-            <Text style={[styles.secondaryButtonText, { color: theme.text }]}>ホームに戻る</Text>
-          </TouchableOpacity>
+        <View style={styles.rankingSection}>
+          <Text accessibilityRole="header" aria-level={2} style={[styles.sectionTitle, { color: theme.text }]}>
+            {gameMode === GameMode.ISLAND ? `${islandRegionLabel}ランキング` : `${config.rankingTitle}ランキング`}
+          </Text>
+          <PeriodTabs
+            value={selectedPeriod}
+            onChange={changePeriod}
+            accent={actionAccent}
+            darkMode={darkMode}
+          />
+          <RankingList
+            entries={entries}
+            unit={config.unit}
+            accent={accent}
+            loading={isLoading}
+            showEmptyMessage={leaderboard.state === 'current'}
+            limit={30}
+            highlightedEntryId={result?.publication === 'published' ? result.entry.id : null}
+            darkMode={darkMode}
+          />
+          <LeaderboardStatus leaderboard={leaderboard} darkMode={darkMode} />
         </View>
       </View>
     </ScrollView>
@@ -255,5 +239,14 @@ const styles = StyleSheet.create({
     fontWeight: FONT_WEIGHT_BOLD,
   },
 });
+
+const shortLayout = StyleSheet.create({
+  scrollContent: { paddingVertical: 8 },
+  surface: { padding: 12, gap: 12 },
+  score: { marginTop: 4, fontSize: 40, lineHeight: 48 },
+  actions: { flexDirection: 'row' },
+  action: { flex: 1 },
+});
+const standardLayout: Partial<typeof shortLayout> = {};
 
 export default GameOverScreen;

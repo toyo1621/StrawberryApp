@@ -1,6 +1,6 @@
 # Deployment
 
-本番はGitHub Pages、Cloudflare Worker、Cloudflare D1で構成します。互換性を保つため、リリース順序は **D1 Time Travel復元点、D1マイグレーション、read replication有効化、Worker、API v5とGit SHA確認、Pages** とします。Pages workflowが再利用可能なWorker workflowを呼ぶため、手動の公開順序には依存しません。
+本番はGitHub Pages、Cloudflare Worker、Cloudflare D1で構成します。通常公開は **Web事前検査・ビルド → D1復元点・移行 → Worker → APIとSHAの確認 → Pages** の順です。Pages workflowが検査済み成果物からWorker workflowを呼びます。
 
 ## 事前条件
 
@@ -40,6 +40,7 @@ npm run d1:enable-read-replication
 - `0010` は所有者ありの公開順位を所有者ハッシュ単位へ変更する部分インデックスを追加します。所有者なしの移行前行は正規化名単位を維持し、ランキング行は変更しません。
 - `0011` は九州を北部・南部へ分割し、旧九州スコアは互換スコープに保全します。
 - `0012` はCloudflare scheduled monitorの最新心拍を保持する1行テーブルを追加します。
+- `0014` は通報・本人ブロック・運営制限・判断履歴・NG設定を追加します。新Workerより先に適用し、専用の `MODERATION_ADMIN_TOKEN` を設定します。公開・実受信確認は [MODERATION.md](./MODERATION.md) に従います。
 - `0013` は本人マーカー照合をprimaryで高速化する所有者・スコープ別部分インデックスを追加します。
 
 ## Cloudflare Worker
@@ -56,25 +57,25 @@ EXPO_PUBLIC_RANKINGS_API_URL=https://strawberry-rankings-api.toyo1621.workers.de
 
 WorkerはブラウザOrigin、Bearer所有者、JSON Content-Type、2 KiB上限、使い切りゲームセッション、名前、モード、島地域、整数スコア、5分上限、サーバー観測時間、成立可能な得点速度を検証します。投稿IDの冪等化、セッション消費と挿入のD1 batch、原子的な連投制限、D1接続を確認する `/health` を備えます。`x-release-id` はCloudflare version metadataのGit tagまたはversion IDです。
 
-GitHub Actionsから公開する場合は、`production` Environmentに次を登録します。
+GitHub Actionsから公開する場合は、以下の登録先を区別します。
 
-- Secret: `CLOUDFLARE_API_TOKEN`
-- Secret: `CLOUDFLARE_ACCOUNT_ID`
+- `production` Environment secret: `CLOUDFLARE_API_TOKEN`
+- `production` Environment secret: `CLOUDFLARE_ACCOUNT_ID`
 - Worker secret: `RATE_LIMIT_SALT`（Wranglerで登録）
 - Worker secret: `MONITOR_ALERT_WEBHOOK_URL`（任意。Cloudflare Cron障害・復旧通知）
-- Environment secret: `MONITOR_ALERT_WEBHOOK_URL`（任意。GitHub外形監視の障害・復旧通知）
+- リポジトリまたは組織のActions secret: `MONITOR_ALERT_WEBHOOK_URL`（任意。GitHub外形監視は `production` Environment を使用しません。障害通知後に設定が消えた場合、Issueは閉じず、設定復元後の正常チェックで復旧通知を再試行します）
 
-`Deploy Rankings Worker` workflowは手動実行とPagesからの再利用に対応し、検証、D1 Time Travel bookmark取得、migration前後のランキング件数一致、read replication有効化、Git SHA tag付きWorker公開、エッジへ同じrelease IDが伝播するまでの待機、本番のセッション発行・登録・履歴・削除後不在スモークを順番に実施します。失敗時もStep Summaryに復元コマンドを残します。
+`Deploy Rankings Worker` workflowはPagesからのみ再利用します。管理用secretの登録を確認してから、D1 Time Travel bookmark取得、移行履歴と件数の検証、Worker公開、エッジでのSHA確認、登録・履歴・削除スモークを順番に実施します。並行する通常の投稿・削除と移行による変更は [運用手順](./OPERATIONS.md#バックアップと復元) の条件で区別します。失敗時もStep Summaryに復元コマンドを残します。通常の手動再実行はmainのPages workflowから行います。
 
 ## GitHub Pages
 
 Repository Variable `EXPO_PUBLIC_RANKINGS_API_URL` に本番Worker URLを登録します。`main` へのpushで `Deploy GitHub Pages` workflowが次を実行します。
 
-1. D1復元点、migration、read replication、同じGit SHAのWorker公開とAPIスモーク
-2. lint、型検査、単体・Workerテスト、空D1への全移行、設定検査、依存監査
-3. Chromium/Firefox/WebKit、Pixel 7、320px E2E、全主要画面のaxe WCAG A/AA、44px操作領域、性能検査
-4. Git SHA付き `release.json` を含む本番Webビルドと660 KiB/raw JS・175 KiB/gzip JS・12 MiB/島SVG・14 MiB/全体の容量予算検査
-5. Git SHAが一致するAPIを確認後にPages公開
+1. lint、型検査、単体・Workerテスト、空D1への全移行、設定検査、依存監査
+2. Chromium/Firefox/WebKit、スマホサイズのE2E、axe、操作領域・性能検査
+3. Git SHA付き `release.json` を含む本番Webビルドと容量予算検査
+4. D1復元点、移行、read replication、同じGit SHAのWorker公開とAPIスモーク
+5. 検証済みの同一SHA成果物をPagesへ公開
 6. 公開Webの `release.json`、APIヘルス、APIヘッダーが同じGit SHA・API v5であることをスモーク検査
 
 公開URL:
@@ -125,6 +126,8 @@ npm run d1:import
 ## Expo / App Store / Play Store
 
 `app.config.js` にiOS bundle identifier、Android package、ビルド番号、1024px不透明アイコン、iOS Privacy Manifestを定義し、`eas.json`の本番環境へランキングAPI URLを固定しています。最初に所有者アカウントで `eas init` と各OSの対話的な初回buildを行い、`extra.eas.projectId`と署名資格情報を設定します。
+
+既存の `ios/` または `android/` を使う場合、Expo Doctorは `app.config.js` のネイティブ設定が自動同期されないと警告します。再開時にはフォルダを勝手に削除・再生成せず、保存済みの変更を確認してから、画面の向き、アイコン、バージョン、Privacy Manifestなどを実際のネイティブ設定とビルド成果物で照合してください。現在の手元の `ios/app/Info.plist` はiPadの横向きも含み、Expo側の縦向き指定とは異なります。macOSでのiOSビルドには対応するXcodeとCocoaPodsも必要です。
 
 ```bash
 npx eas-cli build --platform ios --profile production

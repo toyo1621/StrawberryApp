@@ -46,14 +46,56 @@ test('concurrent settings updates preserve changes to different controls', async
   });
 });
 
-test('invalid persisted settings are reset to privacy-documented defaults', async () => {
+test('reenabling rankings waits for the opt-out cleanup to finish', { timeout: 5_000 }, async () => {
+  const { updateSettings } = await settingsServicePromise;
+  let release!: () => void;
+  let markStarted!: () => void;
+  const held = new Promise<void>((resolve) => {release = resolve;});
+  const started = new Promise<void>((resolve) => {markStarted = resolve;});
+  const disable = updateSettings({ onlineRankingsEnabled: false }, { afterWrite: async () => {markStarted(); await held;} });
+  try {
+    await started;
+    let enabled = false;
+    const enable = updateSettings({ onlineRankingsEnabled: true }).then(() => {enabled = true;});
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(enabled, false);
+    assert.equal(JSON.parse(values.get('app_settings') ?? '{}').onlineRankingsEnabled, false);
+    release();
+    await disable;
+    await enable;
+    assert.equal(enabled, true);
+  } finally {release(); await disable;}
+});
+
+test('a failed pre-update cleanup leaves the persisted settings unchanged', async () => {
+  const { loadSettings, updateSettings } = await settingsServicePromise;
+  await updateSettings({ onlineRankingsEnabled: false });
+  await assert.rejects(updateSettings({ onlineRankingsEnabled: true }, { beforeWrite: async () => {
+    throw new Error('cleanup failed');
+  } }), /cleanup failed/);
+  assert.equal((await loadSettings()).onlineRankingsEnabled, false);
+  await updateSettings({ onlineRankingsEnabled: true }, { beforeWrite: async (current, next) => {
+    assert.equal(current.onlineRankingsEnabled, false);
+    assert.equal(next.onlineRankingsEnabled, true);
+  } });
+  assert.equal((await loadSettings()).onlineRankingsEnabled, true);
+});
+
+test('invalid persisted preferences disable posting until the player changes the setting', async () => {
   const settingsService = await settingsServicePromise;
   const originalWarn = console.warn;
   console.warn = () => undefined;
   values.set('app_settings', JSON.stringify({ onlineRankingsEnabled: 'yes' }));
   try {
-    assert.deepEqual(await settingsService.loadSettings(), settingsService.DEFAULT_SETTINGS);
-    assert.equal(values.has('app_settings'), false);
+    const privateDefaults = { ...settingsService.DEFAULT_SETTINGS, onlineRankingsEnabled: false };
+    assert.deepEqual(await settingsService.loadSettings(), privateDefaults);
+    await assert.rejects(
+      settingsService.withRankingPostingAllowed(async () => {assert.fail('invalid settings must not allow submission');}),
+      settingsService.RankingPostingDisabledError,
+    );
+    assert.deepEqual(await settingsService.updateSettings({ darkMode: true }), { ...privateDefaults, darkMode: true });
+    await settingsService.updateSettings({ onlineRankingsEnabled: true });
+    assert.equal(await settingsService.withRankingPostingAllowed(async () => 'allowed'), 'allowed');
   } finally {
     console.warn = originalWarn;
   }

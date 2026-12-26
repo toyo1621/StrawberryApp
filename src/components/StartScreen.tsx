@@ -1,11 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ScrollView,
+  Platform,
   StyleSheet,
   Text,
   TextInput,
   TouchableOpacity,
-  useWindowDimensions,
   View,
 } from 'react-native';
 import { FONT_WEIGHT_BOLD, FONT_WEIGHT_SEMIBOLD, MARU_GOTHIC_FONT } from '../constants/fonts';
@@ -13,22 +13,26 @@ import {
   getPlayerNameValidationError,
   normalizePlayerName,
 } from '../domain/rankings';
-import { getIslandRegionLabel } from '../domain/islands';
+import { getIslandRegionLabel } from '../domain/islandRegions';
 import { APP_NAME, GAME_MODE_CONFIG } from '../gameConfig';
-import { savePlayerName } from '../services/playerService';
-import { fetchRankingsForModeWithStatus } from '../services/rankingService';
 import { getTheme } from '../theme';
-import { GameMode, IslandRegion, RankingEntry, RankingPeriod, RankingsByMode } from '../types';
+import { GameMode, IslandRegion, RankingPeriod } from '../types';
 import IslandRegionSelector from './game/IslandRegionSelector';
 import ModeSelector from './game/ModeSelector';
 import PeriodTabs from './ranking/PeriodTabs';
 import RankingList from './ranking/RankingList';
 import StatusBanner from './ui/StatusBanner';
+import ScreenHeading from './ui/ScreenHeading';
+import { useLeaderboard } from '../hooks/useLeaderboard';
+import LeaderboardStatus from './ranking/LeaderboardStatus';
+import { isRankingModerationError } from '../services/rankingsApiClient';
+import { useGameViewport } from './GameViewport';
+import { observePlayerDataDeletion } from '../services/playerDataRevision';
 
 type StartScreenProps = {
   onStart: (name: string, mode: GameMode, islandRegion: IslandRegion) => void | Promise<void>;
-  rankings: RankingsByMode;
-  isLoading: boolean;
+  rankingRevision: number;
+  settingsReady: boolean;
   onShowRules: () => void;
   onShowMyPage: () => void;
   savedPlayerName: string;
@@ -43,10 +47,41 @@ type StartScreenProps = {
   onlineRankingsEnabled: boolean;
 };
 
+const getNamePrivacy = (settingsReady: boolean, onlineRankingsEnabled: boolean) => {
+  if (!settingsReady) {return { hint: '12文字までの名前です', description: '12文字以内で入力してください。' };}
+  if (!onlineRankingsEnabled) {return { hint: '端末で使う12文字までの名前です', description: 'このプレイの名前は公開されません。' };}
+  return { hint: 'ランキング参加時に公開する12文字までの名前です', description: 'ランキング参加時に名前が公開されます。' };
+};
+
+const getShortStyles = (short: boolean) => short ? {
+  scrollContent: styles.scrollContentShort,
+  surface: styles.surfaceShort,
+  brandName: styles.brandNameShort,
+  title: styles.titleShort,
+  description: styles.descriptionShort,
+  inputHint: styles.inputHintShort,
+  startButton: styles.startButtonShort,
+} : {};
+
+const isCompactViewport = (width: number, height: number) => height <= 430 || (width <= 360 && height <= 650);
+
+const StartHeader = ({ mode, accent, muted, short }: { mode: GameMode; accent: string; muted: string; short: boolean }) => {
+  const config = GAME_MODE_CONFIG[mode];
+  const shortStyles = getShortStyles(short);
+  return (
+    <View style={styles.header}>
+      <Text style={[styles.brandName, shortStyles.brandName, { color: muted }]}>{APP_NAME}</Text>
+      {!short && <Text accessible={false} style={styles.heroEmoji}>{config.emoji}</Text>}
+      <ScreenHeading style={[styles.title, shortStyles.title, { color: accent }]}>{config.title}</ScreenHeading>
+      <Text style={[styles.description, shortStyles.description, { color: muted }]}>{config.description}</Text>
+    </View>
+  );
+};
+
 const StartScreen: React.FC<StartScreenProps> = ({
   onStart,
-  rankings,
-  isLoading,
+  rankingRevision,
+  settingsReady,
   onShowRules,
   onShowMyPage,
   savedPlayerName,
@@ -61,74 +96,39 @@ const StartScreen: React.FC<StartScreenProps> = ({
   onlineRankingsEnabled,
 }) => {
   const [name, setName] = useState(savedPlayerName);
+  const nameEdited = useRef(false);
   const [inputError, setInputError] = useState('');
   const [selectedMode, setSelectedMode] = useState(initialMode);
   const [selectedIslandRegion, setSelectedIslandRegion] = useState(initialIslandRegion);
   const [selectedPeriod, setSelectedPeriod] = useState(RankingPeriod.ALL);
-  const [periodRanking, setPeriodRanking] = useState<RankingEntry[]>([]);
-  const [periodError, setPeriodError] = useState('');
-  const [isLoadingPeriod, setIsLoadingPeriod] = useState(false);
-  const { height: viewportHeight, width: viewportWidth } = useWindowDimensions();
-  const compactViewport = viewportWidth <= 360 && viewportHeight <= 650;
+  const { height: viewportHeight, width: viewportWidth } = useGameViewport();
+  const shortViewport = viewportHeight <= 430;
+  const compactViewport = isCompactViewport(viewportWidth, viewportHeight);
+  const shortStyles = getShortStyles(shortViewport);
   const theme = getTheme(darkMode);
   const config = GAME_MODE_CONFIG[selectedMode];
   const accent = darkMode ? config.accentDark : config.accent;
   const actionAccent = config.accent;
   const islandRegionLabel = getIslandRegionLabel(selectedIslandRegion);
-  const usesFetchedRanking = selectedMode === GameMode.ISLAND
-    || selectedPeriod !== RankingPeriod.ALL;
+  const namePrivacy = getNamePrivacy(settingsReady, onlineRankingsEnabled);
+  const leaderboard = useLeaderboard(
+    selectedMode, selectedMode === GameMode.ISLAND ? selectedIslandRegion : IslandRegion.ALL,
+    selectedPeriod, rankingRevision,
+  );
 
   useEffect(() => {
-    if (savedPlayerName) {
+    if (!nameEdited.current) {
       setName(savedPlayerName);
     }
   }, [savedPlayerName]);
 
   useEffect(() => {
-    let active = true;
-    if (!usesFetchedRanking) {
-      setPeriodRanking([]);
-      setPeriodError('');
-      setIsLoadingPeriod(false);
-      return () => {
-        active = false;
-      };
-    }
-
-    setIsLoadingPeriod(true);
-    setPeriodError('');
-    fetchRankingsForModeWithStatus(selectedMode, selectedPeriod, selectedIslandRegion)
-      .then((result) => {
-        if (active) {
-          setPeriodRanking(result.entries);
-          if (result.stale) {
-            setPeriodError('通信できないため端末に保存したランキングを表示しています。');
-          }
-        }
-      })
-      .catch(() => {
-        if (active) {
-          setPeriodRanking([]);
-          setPeriodError('ランキングを取得できませんでした。');
-        }
-      })
-      .finally(() => {
-        if (active) {
-          setIsLoadingPeriod(false);
-        }
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [selectedIslandRegion, selectedMode, selectedPeriod, usesFetchedRanking]);
-
-  const currentRanking = useMemo(
-    () => usesFetchedRanking ? periodRanking : rankings[selectedMode],
-    [periodRanking, rankings, selectedMode, usesFetchedRanking],
-  );
+    if (Platform.OS !== 'web' || typeof window === 'undefined') {return undefined;}
+    return observePlayerDataDeletion(() => {nameEdited.current = false; setName('');});
+  }, []);
 
   const handleSubmit = async () => {
+    if (!settingsReady || isPreparingGame) {return;}
     const normalizedName = normalizePlayerName(name);
     const validationError = getPlayerNameValidationError(normalizedName);
     if (validationError) {
@@ -138,36 +138,33 @@ const StartScreen: React.FC<StartScreenProps> = ({
 
     setInputError('');
     try {
-      await savePlayerName(normalizedName);
       await onStart(normalizedName, selectedMode, selectedIslandRegion);
-    } catch {
-      setInputError('プレイヤー名を端末に保存できませんでした。空き容量とブラウザ設定を確認してください。');
+    } catch (startError) {
+      setInputError(isRankingModerationError(startError) ? startError.message
+        : 'プレイヤー名を端末に保存できませんでした。空き容量とブラウザ設定を確認してください。');
     }
   };
 
   return (
     <ScrollView
       style={[styles.scrollView, { backgroundColor: theme.background }]}
-      contentContainerStyle={[styles.scrollContent, compactViewport && styles.scrollContentCompact]}
+      contentContainerStyle={[styles.scrollContent, compactViewport && styles.scrollContentCompact, shortStyles.scrollContent]}
       keyboardShouldPersistTaps="handled"
       showsVerticalScrollIndicator={false}
     >
       <View style={[
         styles.surface,
         compactViewport && styles.surfaceCompact,
+        shortStyles.surface,
         { backgroundColor: theme.surface, borderColor: theme.border },
       ]}>
-        <View style={styles.header}>
-          <Text style={[styles.brandName, { color: theme.textMuted }]}>{APP_NAME}</Text>
-          <Text accessible={false} style={styles.heroEmoji}>{config.emoji}</Text>
-          <Text accessibilityRole="header" aria-level={1} style={[styles.title, { color: accent }]}>{config.title}</Text>
-          <Text style={[styles.description, { color: theme.textMuted }]}>{config.description}</Text>
-        </View>
+        <StartHeader mode={selectedMode} accent={accent} muted={theme.textMuted} short={shortViewport} />
 
-        <ModeSelector value={selectedMode} onChange={setSelectedMode} darkMode={darkMode} />
+        <ModeSelector value={selectedMode} onChange={setSelectedMode} darkMode={darkMode} disabled={isPreparingGame} />
 
         {selectedMode === GameMode.ISLAND && (
           <IslandRegionSelector
+            disabled={isPreparingGame}
             value={selectedIslandRegion}
             onChange={setSelectedIslandRegion}
             darkMode={darkMode}
@@ -185,14 +182,17 @@ const StartScreen: React.FC<StartScreenProps> = ({
           <Text style={[styles.inputLabel, { color: theme.text }]}>プレイヤー名</Text>
           <TextInput
             value={name}
+            editable={!isPreparingGame}
             onChangeText={(value) => {
+              nameEdited.current = true;
               setName(value);
               if (inputError) {setInputError('');}
             }}
             onSubmitEditing={handleSubmit}
             accessibilityLabel="プレイヤー名"
-            accessibilityHint="ランキングに表示する12文字までの名前です"
+            accessibilityHint={namePrivacy.hint}
             accessibilityValue={inputError ? { text: `入力エラー: ${inputError}` } : undefined}
+            {...(Platform.OS === 'web' ? { 'aria-describedby': 'start-name-description', 'aria-invalid': Boolean(inputError) } : {})}
             autoCapitalize="none"
             autoCorrect={false}
             enterKeyHint="go"
@@ -209,19 +209,22 @@ const StartScreen: React.FC<StartScreenProps> = ({
             ]}
           />
           {inputError ? (
-            <Text accessibilityLiveRegion="assertive" style={[styles.inputError, { color: theme.danger }]}>
+            <Text nativeID="start-name-description" accessibilityLiveRegion="assertive" style={[styles.inputError, { color: theme.danger }]}>
               {inputError}
             </Text>
           ) : (
-            <Text style={[styles.inputHint, { color: theme.textMuted }]}>この名前が公開ランキングに表示されます。</Text>
+            <Text nativeID="start-name-description" style={[styles.inputHint, shortStyles.inputHint, { color: theme.textMuted }]}>
+              {namePrivacy.description}
+            </Text>
           )}
           <TouchableOpacity
             accessibilityRole="button"
             accessibilityLabel={`${config.shortLabel}モードでゲームを開始`}
-            accessibilityState={{ disabled: isPreparingGame, busy: isPreparingGame }}
-            disabled={isPreparingGame}
+            accessibilityState={{ disabled: !settingsReady || isPreparingGame, busy: isPreparingGame }}
+            disabled={!settingsReady || isPreparingGame}
             onPress={handleSubmit}
-            style={[styles.startButton, { backgroundColor: actionAccent, opacity: isPreparingGame ? 0.65 : 1 }]}
+            style={[styles.startButton, shortStyles.startButton,
+              { backgroundColor: actionAccent, opacity: isPreparingGame ? 0.65 : 1 }]}
           >
             <Text style={styles.startButtonText}>{isPreparingGame ? '準備中...' : 'ゲーム開始'}</Text>
           </TouchableOpacity>
@@ -231,6 +234,7 @@ const StartScreen: React.FC<StartScreenProps> = ({
           <TouchableOpacity
             accessibilityRole="button"
             accessibilityLabel="ゲームルールを開く"
+            disabled={isPreparingGame}
             onPress={onShowRules}
             style={[styles.secondaryButton, { borderColor: theme.border, backgroundColor: theme.surfaceMuted }]}
           >
@@ -239,6 +243,7 @@ const StartScreen: React.FC<StartScreenProps> = ({
           <TouchableOpacity
             accessibilityRole="button"
             accessibilityLabel="マイページを開く"
+            disabled={isPreparingGame}
             onPress={onShowMyPage}
             style={[styles.secondaryButton, { borderColor: theme.border, backgroundColor: theme.surfaceMuted }]}
           >
@@ -265,13 +270,14 @@ const StartScreen: React.FC<StartScreenProps> = ({
             darkMode={darkMode}
           />
           <RankingList
-            entries={currentRanking}
+            entries={leaderboard.entries}
             unit={config.unit}
             accent={accent}
-            loading={isLoading || isLoadingPeriod}
+            loading={leaderboard.isLoading}
+            showEmptyMessage={leaderboard.state === 'current'}
             darkMode={darkMode}
           />
-          {periodError && <StatusBanner message={periodError} darkMode={darkMode} />}
+          <LeaderboardStatus leaderboard={leaderboard} darkMode={darkMode} />
         </View>
 
         {notice && (
@@ -301,6 +307,7 @@ const styles = StyleSheet.create({
   scrollContentCompact: {
     paddingVertical: 8,
   },
+  scrollContentShort: { paddingVertical: 4 },
   surface: {
     width: '100%',
     maxWidth: 560,
@@ -313,6 +320,7 @@ const styles = StyleSheet.create({
     padding: 14,
     gap: 14,
   },
+  surfaceShort: { padding: 8, gap: 8 },
   header: { alignItems: 'center' },
   brandName: {
     fontFamily: MARU_GOTHIC_FONT,
@@ -321,6 +329,7 @@ const styles = StyleSheet.create({
     fontWeight: FONT_WEIGHT_BOLD,
   },
   heroEmoji: { fontSize: 44, lineHeight: 52 },
+  brandNameShort: { fontSize: 13, lineHeight: 18 },
   title: {
     fontFamily: MARU_GOTHIC_FONT,
     fontSize: 32,
@@ -335,6 +344,8 @@ const styles = StyleSheet.create({
     lineHeight: 22,
     textAlign: 'center',
   },
+  titleShort: { fontSize: 22, lineHeight: 28 },
+  descriptionShort: { marginTop: 0, fontSize: 13, lineHeight: 18 },
   actionRow: { flexDirection: 'row', gap: 10 },
   secondaryButton: {
     flex: 1,
@@ -401,6 +412,7 @@ const styles = StyleSheet.create({
     fontSize: 13,
     lineHeight: 18,
   },
+  inputHintShort: { marginTop: 0 },
   startButton: {
     width: '100%',
     minHeight: 52,
@@ -409,6 +421,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  startButtonShort: { minHeight: 44, marginTop: 0 },
   startButtonText: {
     color: '#ffffff',
     fontFamily: MARU_GOTHIC_FONT,

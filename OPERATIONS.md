@@ -12,11 +12,19 @@
 ## 監視
 
 - `.github/workflows/monitor-production.yml` は4本の独立したcronを15分間隔に配置し、Webシェル・実JS bundle・ファビコン・5秒以内の応答、全4モード、島9現行スコープと互換用の旧九州、CORS、API v5・release ID、D1接続、ランキングcache hitと読込先メタデータ、API各要求4秒以内を検査します。Webの `release.json`、APIヘルス本文、`x-release-id` が同一Git SHAから公開されたAPI v5かも照合します。専用トークンでゲームセッションを発行し、テストスコアを登録、非公開履歴で確認し、1件以上削除して再取得時の不在まで検証します。
-- Cloudflare Workerのscheduled handlerも15分ごとにD1、Web HTML、`release.json` とAPI v5互換性を検査し、`service_heartbeats` の1行へ `pending` / `healthy` / `unhealthy` と確認時刻・レイテンシを記録します。GitHub側は `/health.monitor` が25分以内に更新されていることも確認するため、一方のスケジューラ停止をもう一方から検知できます。
+- Cloudflare Workerのscheduled handlerも15分ごとにD1とWebを検査し、`service_heartbeats` の `production` 行へ記録します。HTML・APIバージョン・同一公開パスの起動JSを確認し、JSはHEADで検査します。WebとWorkerのGit SHAが異なる初回は `pending`、同じ不一致が次の検査でも続けば障害通知します。起動JSの欠損や非互換は初回から障害です。
+- GitHub側は `/health.monitor` が25分以内に更新されていることを確認します。逆方向はWorkerが公開Actions APIを読み、成功した定期実行の作成時刻が60分以内にない場合は別の `github-schedule` 行、構造化ログ、設定済みWebhookへ記録します。古い実行の再実行で欠測を埋めたことにはせず、Web/API停止とも混同しません。
 - Pages公開workflowはデプロイ直後に同じ検査を行います。
 - Worker Observabilityは全リクエストを対象に有効化し、5xxをリクエストID付きJSONログで記録します。
 - 公開ランキング応答の `x-rankings-cache`、`x-d1-region`、`x-d1-primary` でcache利用と読込先を切り分けられます。D1 read replicationは公開workflowが `auto` を確認してからWorkerを公開します。
-- GitHub側の失敗は `production-monitor` ラベルのIssueを自動作成または追記し、復旧時に自動クローズします。GitHub Environment secretとCloudflare Worker secretの各 `MONITOR_ALERT_WEBHOOK_URL` を設定した場合は、それぞれGitHub外へ初回障害・復旧の状態遷移時だけJSONを通知します。通知先障害でWorkerの心拍記録を失いません。Cloudflare Observabilityでは `production_monitor_failed`、5xx、リクエストID、レイテンシを確認します。
+- GitHub側の失敗は `production-monitor` ラベルのIssueを自動作成または追記し、復旧時に自動クローズします。GitHubのリポジトリまたは組織のActions secretとCloudflare Worker secretの各 `MONITOR_ALERT_WEBHOOK_URL` を設定すると、障害・復旧を外部へJSONで通知します。Workerは最後にWebhookが成功した状態を `service_heartbeats` の `*-notification` 行に分けて記録します。配信に失敗した場合は、次のCronでも未配信の状態が続いていれば再送し、成功済みの通知は繰り返しません。
+- GitHub側はmainの監視でのみIssueと通知を更新します。障害通知のHTTPS送信で2xxが返ると `production-monitor-notified` ラベルを付けます。通知先設定時にこのラベルがない場合、障害継続中は次回監視で再送し、先に復旧した場合は復旧通知を送らずに閉じます。復旧通知の失敗時はIssueを開いたまま次回の正常確認で再送します。通知先未設定時はIssueのみで運用します。
+- 通知の受理直後にラベル付与やIssueのクローズが失敗すると重複配信され得ます。ラベルは手動で変更せず、Issueの状態と通知先の受信履歴を照合してください。HTTP受理は担当者の受信確認ではありません。
+- 通知先障害でWorkerの心拍記録を失いません。D1停止中は心拍を保存できなくても、Workerは障害ログを出し、設定済みWebhookへの送信を待ちます。配信成功を保存できない間は重複し得ます。Cloudflare Observabilityでは `production_monitor_failed`、`production_monitor_notification_failed`、5xx、リクエストID、レイテンシを確認します。`production_monitor_heartbeat_read_failed` と `production_monitor_heartbeat_write_failed` は心拍保存経路の調査に使います。
+- Webhook送信失敗のログは秘密付きURLを漏らさないためエラー本文を記録しません。通知先の設定・稼働状態は運営者が通知サービス側で確認します。
+- API、キャッシュ、定期処理、監視で発生した予期しない例外は本文を記録・通知しません。APIはリクエストID、監視は安全な範囲の障害種別を使い、詳細は各サービスの管理画面で調査します。
+
+監視の欠測を調べるときは、[定期監視の実行履歴](https://github.com/toyo1621/StrawberryApp/actions/workflows/monitor-production.yml?query=event%3Aschedule)で連続する実行の時刻差を記録し、同時点の `/health.monitor.checkedAt` と分けて評価します。Cron式や最後のジョブの成功だけでは実行間隔を証明できません。健全なWeb/API応答は観測時点の証拠であり、欠測中の稼働も停止も証明しません。
 
 初動目安:
 
@@ -37,13 +45,17 @@
 6. 影響範囲、開始時刻、暫定対応、復旧時刻を記録します。
 7. 復旧後にWeb/APIスモークを実行し、4モード読込と登録・履歴・削除の往復確認を行います。
 
-クライアントは開始後のAPI障害時に最大50件を端末へ保持し、セッションの15分期限内に起動・アプリ復帰・Webのオンライン復帰時と、アプリ表示中30秒ごとに3件ずつ同期します。間隔と期限は `contracts/rankings.json` からクライアントとWorkerへ生成し、契約テストで再試行回数を保証します。同じ投稿IDを再利用するため、タイムアウト後の再送でも二重登録されません。セッションなし・期限切れの記録は公開せず端末履歴だけに残します。
+クライアントは開始後のAPI障害時に最大50件を端末へ保持し、起動・アプリ復帰・Webのオンライン復帰時と、アプリ表示中30秒ごとに3件ずつ同期します。間隔と15分のセッション期限は `contracts/rankings.json` からクライアントとWorkerへ生成します。期限はサーバー時刻で判断し、端末時計だけで投稿を打ち切りません。同じ投稿IDを再利用するため、タイムアウト後は期限を過ぎても受理済みか照合でき、二重登録されません。セッションがない記録や、サーバーで未受理のまま期限切れと確認された記録は公開せず端末履歴だけに残します。
 
 公開ランキングは既定30件を実行colo内で30秒fresh、最大5分の障害時snapshotとして保持します。同一キーの同時cold readは1つのD1 queryへ集約します。投稿は同じスコープの4期間、本人削除は旧九州を含む全52キーを同一coloで失効します。Cache APIはcolo単位のため、別coloでは通常最長30秒、D1障害中のstale fallbackで最長5分、投稿・削除の反映が遅れる可能性があります。D1障害が5分を超える、または保存snapshotがない場合はランキングだけ一時エラーとなり、ゲームと端末履歴は継続します。
 
 ## バックアップと復元
 
-Worker公開workflowはD1 migrationの直前にTime Travel bookmarkとランキング件数を取得します。migration後の件数が一致しない場合はWorker公開前に停止し、GitHub Actions Step Summaryへ件数と復元コマンドを記録します。公開後はCloudflareの各エッジで期待するGit SHAとAPI v5が5秒間隔で3回連続確認できるまで最大2分待ち、続くスモークも契約不一致を再試行するため、伝播中の旧応答をリリース失敗と誤判定しません。
+Webの事前検査・ビルド・容量確認が通ってから、Worker公開workflowがD1 migration直前のTime Travel bookmark、適用履歴、ランキング件数を取得します。未知の履歴や適用順の不一致は移行前に停止し、移行後はリポジトリの全履歴が適用済みと確認してからWorkerを公開します。ランク表を変更しないと監査したSQLのSHA-256が一致する移行だけの場合（移行なしを含む）は件数差を記録にとどめ、それ以外は件数差で停止します。GitHub Actions Step Summaryに復元手順を残します。
+
+公開後のSHA・API互換性待ちは `.github/workflows/deploy-worker.yml` の `API_WAIT_*` が正本です。Worker側の待機とスモークを通過した成果物だけをPagesへ公開します。
+
+前後の件数差だけで不整合とは判断しません。計測間に通常の投稿や本人削除もあり得ます。件数差で止まったときは、適用済みmigrationとその区間の書き込み・削除を照合します。復元は障害を確認し、復元点以降の正常な書き込みへの影響を確認してから判断します。
 
 ```bash
 npx wrangler d1 time-travel info strawberry-rankings \

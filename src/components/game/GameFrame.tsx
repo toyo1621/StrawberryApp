@@ -1,10 +1,12 @@
 import React, { type ReactNode } from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Platform, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { FONT_WEIGHT_BOLD, FONT_WEIGHT_SEMIBOLD, MARU_GOTHIC_FONT } from '../../constants/fonts';
 import { GAME_MODE_CONFIG } from '../../gameConfig';
 import { ticksToSeconds } from '../../gameRules';
 import { getTheme } from '../../theme';
 import { GameMode } from '../../types';
+import { useShortGameViewport } from '../GameViewport';
+import { useScreenEntry } from '../ui/ScreenHeading';
 
 type GameFrameProps = {
   mode: GameMode;
@@ -32,7 +34,9 @@ const GameFrame: React.FC<GameFrameProps> = ({
   children,
 }) => {
   const theme = getTheme(darkMode);
+  const shortScreen = useShortGameViewport();
   const config = GAME_MODE_CONFIG[mode];
+  const entryRef = useScreenEntry<View>();
   const displayTime = (timeLeft / 10).toFixed(1);
   const cappedTimeTicks = Math.min(timeLeft, initialTimeTicks);
   const progress = Math.max(0, Math.min(100, (timeLeft / initialTimeTicks) * 100));
@@ -40,54 +44,70 @@ const GameFrame: React.FC<GameFrameProps> = ({
     ?? (timeLeft <= dangerThresholdTicks ? '#dc2626' : darkMode ? config.accentDark : config.accent);
 
   return (
-    <View style={[styles.container, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-      {onBackToHome && (
-        <TouchableOpacity
-          accessibilityRole="button"
-          accessibilityLabel="ゲームをやめてホームに戻る"
-          onPress={onBackToHome}
-          style={[
-            styles.homeButton,
-            { backgroundColor: config.tint, borderColor: config.accent },
-            darkMode && { backgroundColor: config.tintDark, borderColor: config.accentDark },
-          ]}
-        >
-          <Text style={[styles.homeButtonText, { color: darkMode ? config.accentDark : config.accent }]}>ゲームをやめる</Text>
-        </TouchableOpacity>
-      )}
-      {context}
-      <View style={styles.header}>
-        <Text
-          accessibilityLiveRegion="polite"
-          style={[styles.scoreText, { color: darkMode ? config.accentDark : config.accent }]}
-        >
-          スコア: {score}
-        </Text>
-        <Text accessibilityLabel={`残り時間${displayTime}秒`} style={[styles.timeText, { color: theme.text }]}>時間: {displayTime}</Text>
-      </View>
+    <ScrollView style={styles.scroll} contentContainerStyle={[styles.scrollContent, shortScreen && styles.scrollContentShort]}>
       <View
-        accessibilityRole="progressbar"
-        accessibilityLabel="残り時間"
-        aria-valuemin={0}
-        aria-valuemax={ticksToSeconds(initialTimeTicks)}
-        aria-valuenow={ticksToSeconds(cappedTimeTicks)}
-        aria-valuetext={`残り${displayTime}秒`}
-        accessibilityValue={{
-          min: 0,
-          max: ticksToSeconds(initialTimeTicks),
-          now: ticksToSeconds(cappedTimeTicks),
-          text: `残り${displayTime}秒`,
-        }}
-        style={[styles.timeBarContainer, { backgroundColor: theme.border }]}
+        ref={entryRef}
+        role={Platform.OS === 'web' ? 'region' : undefined}
+        aria-label={Platform.OS === 'web' ? `${config.shortLabel}モードのプレイ画面` : undefined}
+        tabIndex={Platform.OS === 'web' ? -1 : undefined}
+        style={[styles.container, shortScreen && styles.containerShort, { backgroundColor: theme.surface, borderColor: theme.border }]}
       >
-        <View style={[styles.timeBar, { backgroundColor: progressColor, width: `${progress}%` }]} />
+        <View style={shortScreen && styles.controlsShort}>
+          {onBackToHome && (
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="ゲームをやめてホームに戻る"
+              onPress={onBackToHome}
+              style={[
+                styles.homeButton,
+                shortScreen && styles.homeButtonShort,
+                { backgroundColor: config.tint, borderColor: config.accent },
+                darkMode && { backgroundColor: config.tintDark, borderColor: config.accentDark },
+              ]}
+            >
+              <Text style={[styles.homeButtonText, { color: darkMode ? config.accentDark : config.accent }]}>
+                {shortScreen ? 'やめる' : 'ゲームをやめる'}
+              </Text>
+            </TouchableOpacity>
+          )}
+          <View style={[styles.header, shortScreen && styles.headerShort]}>
+            <Text
+              accessibilityLiveRegion="polite"
+              style={[styles.statText, shortScreen && styles.statTextShort, { color: darkMode ? config.accentDark : config.accent }]}
+            >
+              スコア: {score}
+            </Text>
+            <Text accessibilityLabel={`残り時間${displayTime}秒`} style={[styles.statText, shortScreen && styles.statTextShort, { color: theme.text }]}>時間: {displayTime}</Text>
+          </View>
+        </View>
+        <View
+          accessibilityRole="progressbar"
+          accessibilityLabel="残り時間"
+          aria-valuemin={0}
+          aria-valuemax={ticksToSeconds(initialTimeTicks)}
+          aria-valuenow={ticksToSeconds(cappedTimeTicks)}
+          aria-valuetext={`残り${displayTime}秒`}
+          accessibilityValue={{
+            min: 0,
+            max: ticksToSeconds(initialTimeTicks),
+            now: ticksToSeconds(cappedTimeTicks),
+            text: `残り${displayTime}秒`,
+          }}
+          style={[styles.timeBarContainer, shortScreen && styles.timeBarContainerShort, { backgroundColor: theme.border }]}
+        >
+          <View style={[styles.timeBar, { backgroundColor: progressColor, width: `${progress}%` }]} />
+        </View>
+        {context}
+        {children}
       </View>
-      {children}
-    </View>
+    </ScrollView>
   );
 };
 
 const styles = StyleSheet.create({
+  scroll: { flex: 1 },
+  scrollContent: { flexGrow: 1, padding: 12 },
+  scrollContentShort: { padding: 8 },
   container: {
     flex: 1,
     borderWidth: 1,
@@ -99,12 +119,13 @@ const styles = StyleSheet.create({
     elevation: 5,
     padding: 24,
     width: '100%',
-    maxWidth: 448,
+    maxWidth: 520,
     alignSelf: 'center',
-    margin: 16,
     justifyContent: 'center',
     position: 'relative',
   },
+  containerShort: { padding: 12 },
+  controlsShort: { flexDirection: 'row-reverse', alignItems: 'center', gap: 12, marginBottom: 8 },
   homeButton: {
     alignSelf: 'flex-end',
     minHeight: 44,
@@ -114,6 +135,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     justifyContent: 'center',
   },
+  homeButtonShort: { marginBottom: 0, paddingHorizontal: 8, alignSelf: 'center' },
   homeButtonText: {
     fontSize: 14,
     fontWeight: FONT_WEIGHT_SEMIBOLD,
@@ -121,20 +143,19 @@ const styles = StyleSheet.create({
   },
   header: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
+    columnGap: 12,
     justifyContent: 'space-between',
     alignItems: 'center',
     marginBottom: 16,
   },
-  scoreText: {
+  headerShort: { marginBottom: 0, flex: 1, justifyContent: 'flex-start' },
+  statText: {
     fontSize: 24,
     fontWeight: FONT_WEIGHT_BOLD,
     fontFamily: MARU_GOTHIC_FONT,
   },
-  timeText: {
-    fontSize: 24,
-    fontWeight: FONT_WEIGHT_BOLD,
-    fontFamily: MARU_GOTHIC_FONT,
-  },
+  statTextShort: { fontSize: 18 },
   timeBarContainer: {
     width: '100%',
     borderRadius: 999,
@@ -142,6 +163,7 @@ const styles = StyleSheet.create({
     marginBottom: 24,
     overflow: 'hidden',
   },
+  timeBarContainerShort: { marginBottom: 12 },
   timeBar: {
     height: '100%',
     borderRadius: 999,

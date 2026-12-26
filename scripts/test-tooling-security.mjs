@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { spawnSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createReadStream } from 'node:fs';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 import sharp from 'sharp';
@@ -11,6 +15,55 @@ const { SourceMapConsumer, SourceNode } = sourceMap;
 const require = createRequire(import.meta.url);
 const sharpRequire = createRequire(require.resolve('sharp'));
 const semver = sharpRequire('semver');
+
+test('React Native codegen and podspec discovery find real inputs with the updated glob', () => {
+  const rn = createRequire(require.resolve('react-native/package.json'));
+  const codegen = rn('@react-native/codegen/lib/cli/combine/combine-js-to-schema');
+  const root = join(rn.resolve('react-native/package.json'), '..');
+  const specs = join(root, 'src/private/specs_DEPRECATED/modules');
+  assert.ok(codegen.combineSchemasInFileList([specs], 'ios').modules.NativeVibration);
+  assert.ok(rn('glob').sync('*.podspec', { cwd: root }).includes('React-Core.podspec'));
+});
+
+test('Istanbul includes and excludes the same sources in both discovery modes', async () => {
+  const istanbul = createRequire(require.resolve('babel-plugin-istanbul'));
+  const TestExclude = istanbul('test-exclude');
+  const files = new TestExclude({ include: ['src/domain/**/*.ts'], exclude: ['src/domain/game.ts'] });
+  const sync = files.globSync().sort();
+  assert.ok(sync.includes('src/domain/gameTimer.ts'));
+  assert.ok(!sync.includes('src/domain/game.ts'));
+  assert.deepEqual((await files.glob()).sort(), sync);
+});
+
+test('React Native dev middleware can load the Edge discovery API without launching a browser', () => {
+  const middleware = createRequire(require.resolve('@react-native/dev-middleware'));
+  assert.equal(typeof middleware('chromium-edge-launcher').Launcher.getFirstInstallation, 'function');
+});
+
+test('Expo CLI can extract a template from a file and a filtered npm stream', async () => {
+  const expo = createRequire(require.resolve('expo/package.json'));
+  const cli = createRequire(expo.resolve('@expo/cli'));
+  const tar = cli('tar');
+  const cwd = await mkdtemp(join(tmpdir(), 'expo-template-'));
+  try {
+    await mkdir(join(cwd, 'package'));
+    await writeFile(join(cwd, 'package/app.json'), '{}');
+    const file = join(cwd, 'template.tgz');
+    await tar.create({ cwd, file, gzip: true }, ['package/app.json']);
+    const output = join(cwd, 'output');
+    await mkdir(output);
+    await tar.extract({ file, cwd: output });
+    assert.equal(await readFile(join(output, 'package/app.json'), 'utf8'), '{}');
+    await writeFile(join(cwd, 'package/gitignore'), 'dist');
+    await tar.create({ cwd, file, gzip: true }, ['package/app.json', 'package/gitignore']);
+    const { extractNpmTarballAsync } = expo('@expo/cli/build/src/utils/npm.js');
+    await extractNpmTarballAsync(createReadStream(file), {
+      cwd: output, filter: path => path.endsWith('gitignore'),
+    });
+    assert.equal(await readFile(join(output, '.gitignore'), 'utf8'), 'dist');
+    await assert.rejects(readFile(join(output, 'app.json')), { code: 'ENOENT' });
+  } finally {await rm(cwd, { recursive: true, force: true });}
+});
 const flatMap = () => ({ version: 3, sources: ['fixture.js'], names: [], mappings: 'AAAA' });
 const indexedMap = (line, column = 0, map = flatMap()) => ({
   version: 3,

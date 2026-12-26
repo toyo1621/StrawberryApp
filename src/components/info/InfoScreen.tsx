@@ -2,6 +2,7 @@ import React from 'react';
 import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { FONT_WEIGHT_BOLD, MARU_GOTHIC_FONT } from '../../constants/fonts';
 import { getTheme } from '../../theme';
+import ScreenHeading from '../ui/ScreenHeading';
 
 export type InfoSection = {
   title: string;
@@ -43,7 +44,7 @@ const InfoScreen: React.FC<InfoScreenProps> = ({
           >
             <Text accessible={false} style={[styles.backIcon, { color: theme.text }]}>‹</Text>
           </TouchableOpacity>
-          <Text accessibilityRole="header" aria-level={1} style={[styles.title, { color: theme.text }]}>{title}</Text>
+          <ScreenHeading style={[styles.title, { color: theme.text }]}>{title}</ScreenHeading>
           <View style={styles.headerSpacer} />
         </View>
 

@@ -1,4 +1,4 @@
-import { GameMode, RankingsByMode } from './types';
+import { GameMode } from './types';
 import { API_GAME_TYPES } from './generated/rankingContract';
 
 export { API_GAME_TYPES } from './generated/rankingContract';
@@ -82,15 +82,3 @@ export const GAME_MODE_CONFIG: Record<GameMode, GameModeConfig> = {
     tintDark: '#3a2151',
   },
 };
-
-export const gameModeFromApiType = (gameType: string): GameMode => {
-  return GAME_MODE_ORDER.find((mode) => GAME_MODE_CONFIG[mode].apiType === gameType)
-    ?? GameMode.STRAWBERRY;
-};
-
-export const createEmptyRankings = (): RankingsByMode => ({
-  [GameMode.STRAWBERRY]: [],
-  [GameMode.ISLAND]: [],
-  [GameMode.FLAG]: [],
-  [GameMode.COLOR]: [],
-});

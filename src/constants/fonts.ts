@@ -10,4 +10,3 @@ export const MARU_GOTHIC_FONT = Platform.select({
 // 太めのフォントウェイト設定
 export const FONT_WEIGHT_BOLD = '700';
 export const FONT_WEIGHT_SEMIBOLD = '600';
-export const FONT_WEIGHT_MEDIUM = '500';
