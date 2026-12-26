@@ -3,14 +3,21 @@ import { randomUUID } from 'node:crypto';
 
 const api = 'http://127.0.0.1:43999';
 
-test('clock skew and simulated sleep publish the game deadline, not the later resume time', async ({ browser, baseURL, request }, testInfo) => {
+// These scenarios share a leaderboard and assert exact ranks. A serial group would skip later checks on failure.
+test.describe.configure({ mode: 'default' });
+test.use({
+  ...devices['iPad Pro 11'],
+  userAgent: async ({ browserName }, provide) => {
+    await provide(`${devices['iPad Pro 11'].userAgent} ${browserName}-${randomUUID()}`);
+  },
+});
+
+test('clock skew and simulated sleep publish the game deadline, not the later resume time', async ({ page, request }, testInfo) => {
   test.skip(testInfo.project.name !== 'desktop-webkit', 'Exercise clock skew against the local API in iPad WebKit.');
   test.setTimeout(80_000);
   const token = randomUUID();
   const headers = { authorization: `Bearer ${token}` };
-  const context = await browser.newContext({ ...devices['iPad Pro 11'], baseURL, userAgent: `clock-skew-${randomUUID()}` });
   try {
-    const page = await context.newPage();
     await page.addInitScript((value) => {
       localStorage.setItem('player_private_token_v1', value);
       const originalDate = Date;
@@ -65,18 +72,16 @@ test('clock skew and simulated sleep publish the game deadline, not the later re
     expect(history.status()).toBe(200);
     expect(await history.json()).toEqual([expect.objectContaining({ playerName: '時計ずれ', score: 1 })]);
   } finally {
-    await context.close();
     const cleanup = await request.delete(`${api}/players/me/scores`, { headers });
     expect(cleanup.status()).toBe(200);
   }
 });
 
-test('a lower score shows the actual previous best from the local D1 leaderboard', async ({ browser, baseURL, request }, testInfo) => {
+test('a lower score shows the actual previous best from the local D1 leaderboard', async ({ page, request }, testInfo) => {
   test.skip(testInfo.project.name !== 'desktop-webkit', 'Exercise a real personal-best result in iPad WebKit.');
   test.setTimeout(80_000);
   const token = randomUUID();
   const headers = { authorization: `Bearer ${token}` };
-  const context = await browser.newContext({ ...devices['iPad Pro 11'], baseURL });
   try {
     const session = await request.post(`${api}/game-sessions`, { headers, data: { gameType: 'color_rush', islandRegion: 'all' } });
     expect(session.status()).toBe(201);
@@ -86,19 +91,20 @@ test('a lower score shows the actual previous best from the local D1 leaderboard
       gameType: 'color_rush', islandRegion: 'all', durationMs: 1_000,
     } });
     expect(score.status()).toBe(201);
-    const page = await context.newPage();
     await page.addInitScript((value) => {localStorage.setItem('player_private_token_v1', value); Math.random = () => 0;}, token);
     await page.goto('/');
     await page.getByLabel('プレイヤー名').fill('Best QA');
     await page.getByRole('button', { name: '色モードを選択' }).tap();
+    const started = page.waitForResponse(response => response.url() === `${api}/game-sessions`
+      && response.request().method() === 'POST');
     await page.getByRole('button', { name: '色モードでゲームを開始' }).tap();
+    expect((await started).status()).toBe(201);
     await page.getByRole('button', { name: /^選択肢1、/ }).tap();
     await expect(page.getByText('スコア: 1', { exact: true })).toBeVisible();
     await expect(page.getByText('ランキングにスコアを保存しました。')).toBeVisible({ timeout: 40_000 });
     await expect(page.getByText('自己最高 1位', { exact: true })).toBeVisible();
     await expect(page.getByLabel('1位、Best QA、2問、あなたの記録')).toBeVisible();
   } finally {
-    await context.close();
     const cleanup = await request.delete(`${api}/players/me/scores`, { headers });
     expect(cleanup.status()).toBe(200);
   }
@@ -128,14 +134,12 @@ test('a browser can read the retry delay from the local API rate limit', async (
   } finally {await context.close();}
 });
 
-test('an iPad island game publishes only to its selected regional leaderboard', async ({ browser, baseURL, request }, testInfo) => {
+test('an iPad island game publishes only to its selected regional leaderboard', async ({ page, request }, testInfo) => {
   test.skip(testInfo.project.name !== 'desktop-webkit', 'Exercise a regional island result against local D1 in iPad WebKit.');
   test.setTimeout(80_000);
   const token = randomUUID();
   const headers = { authorization: `Bearer ${token}` };
-  const context = await browser.newContext({ ...devices['iPad Pro 11'], baseURL, userAgent: `island-region-${randomUUID()}` });
   try {
-    const page = await context.newPage();
     await page.addInitScript((value) => {
       localStorage.setItem('player_private_token_v1', value);
       Math.random = () => 0.5;
@@ -172,19 +176,17 @@ test('an iPad island game publishes only to its selected regional leaderboard', 
     expect(await regional.json()).toEqual(expect.arrayContaining([expect.objectContaining({ id: saved.id, score: 1 })]));
     expect(await other.json()).not.toEqual(expect.arrayContaining([expect.objectContaining({ id: saved.id })]));
   } finally {
-    await context.close();
     const cleanup = await request.delete(`${api}/players/me/scores`, { headers });
     expect(cleanup.status()).toBe(200);
   }
 });
 
-test('iPad WebKit reports, blocks, and unblocks a real local D1 ranking', async ({ browser, baseURL, request }, testInfo) => {
+test('iPad WebKit reports, blocks, and unblocks a real local D1 ranking', async ({ page, request }, testInfo) => {
   test.skip(testInfo.project.name !== 'desktop-webkit', 'Exercise moderation against local D1 in iPad WebKit.');
   const targetToken = randomUUID();
   const viewerToken = randomUUID();
   const targetHeaders = { authorization: `Bearer ${targetToken}`, 'user-agent': `moderation-target-${randomUUID()}` };
-  const viewerHeaders = { authorization: `Bearer ${viewerToken}`, 'user-agent': `moderation-viewer-${randomUUID()}` };
-  const context = await browser.newContext({ ...devices['iPad Pro 11'], baseURL, userAgent: viewerHeaders['user-agent'] });
+  const viewerHeaders = { authorization: `Bearer ${viewerToken}`, 'user-agent': await page.evaluate(() => navigator.userAgent) };
   try {
     const session = await request.post(`${api}/game-sessions`, { headers: targetHeaders,
       data: { gameType: 'strawberry_rush', islandRegion: 'all' } });
@@ -196,7 +198,6 @@ test('iPad WebKit reports, blocks, and unblocks a real local D1 ranking', async 
       gameType: 'strawberry_rush', islandRegion: 'all', durationMs: 1_000,
     } });
     expect(saved.status()).toBe(201);
-    const page = await context.newPage();
     await page.addInitScript((token) => {localStorage.setItem('player_private_token_v1', token);}, viewerToken);
     await page.goto('/');
     await page.getByRole('button', { name: '通報対象の通報・ブロック' }).click();
@@ -234,7 +235,6 @@ test('iPad WebKit reports, blocks, and unblocks a real local D1 ranking', async 
     await page.getByRole('button', { name: 'ホームに戻る' }).tap();
     await expect(page.getByRole('button', { name: '通報対象の通報・ブロック' })).toBeVisible();
   } finally {
-    await context.close();
     const viewerCleanup = await request.delete(`${api}/players/me/scores`, { headers: viewerHeaders });
     const targetCleanup = await request.delete(`${api}/players/me/scores`, { headers: targetHeaders });
     expect(viewerCleanup.status()).toBe(200);
@@ -242,15 +242,14 @@ test('iPad WebKit reports, blocks, and unblocks a real local D1 ranking', async 
   }
 });
 
-test('iPad WebKit plays, publishes, reads private history, and erases the D1 score', async ({ browser, baseURL, request }, testInfo) => {
+test('iPad WebKit plays, publishes, reads private history, and erases the D1 score', async ({ page, request }, testInfo) => {
   test.skip(testInfo.project.name !== 'desktop-webkit', 'One iPad WebKit run covers the real local API.');
   test.setTimeout(80_000);
-  const context = await browser.newContext({ ...devices['iPad Pro 11'], baseURL });
   const name = 'D1 E2E';
   const rankingsUrl = `${api}/rankings?gameType=flag_rush&period=all`;
   const historyUrl = `${api}/players/me/history?gameType=flag_rush`;
+  let authorization: string | null = null;
   try {
-    const page = await context.newPage();
     await page.goto('/');
     await page.getByLabel('プレイヤー名').fill(name);
     await page.getByRole('button', { name: '国旗モードを選択' }).tap();
@@ -259,7 +258,7 @@ test('iPad WebKit plays, publishes, reads private history, and erases the D1 sco
     await page.getByRole('button', { name: '国旗モードでゲームを開始' }).tap();
     const created = await session;
     expect(created.status()).toBe(201);
-    const authorization = await created.request().headerValue('authorization');
+    authorization = await created.request().headerValue('authorization');
     if (!authorization) {throw new Error('The browser did not send player authorization.');}
 
     await expect(page.getByRole('button', { name: /^選択肢[12]、/ })).toHaveCount(2);
@@ -299,7 +298,8 @@ test('iPad WebKit plays, publishes, reads private history, and erases the D1 sco
     expect(deletedHistory.ok()).toBe(true);
     expect(await deletedHistory.json()).toEqual([]);
     await expect.poll(async () => (await request.get(rankingsUrl)).json()).toEqual([]);
+    authorization = null;
   } finally {
-    await context.close();
+    if (authorization) {await request.delete(`${api}/players/me/scores`, { headers: { authorization } });}
   }
 });

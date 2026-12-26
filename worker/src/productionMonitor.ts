@@ -256,31 +256,14 @@ export const runProductionMonitor = async (env: Env): Promise<void> => {
 };
 
 export const runGithubScheduleMonitor = async (env: Env): Promise<void> => {
-  if (!env.GITHUB_MONITOR_RUNS_URL) {return;}
-  const runsUrl = env.GITHUB_MONITOR_RUNS_URL;
+  if (env.MONITOR_GITHUB_SCHEDULE !== 'true') {return;}
   await runMonitor(env, GITHUB_MONITOR_NAME, async () => {
-    const url = new URL(runsUrl);
-    if (url.protocol !== 'https:' || url.hostname !== 'api.github.com') {
-      throw new MonitorCheckError('GitHub schedule monitoring requires the public GitHub API.');
-    }
-    const earliestCreated = new Date(Date.now() - GITHUB_MONITOR_MAX_AGE_MS).toISOString();
-    for (const [key, value] of Object.entries({
-      branch: 'main', event: 'schedule', status: 'success', per_page: '1', created: `>=${earliestCreated}`,
-    })) {
-      url.searchParams.set(key, value);
-    }
-    const response = await fetch(url, {
-      headers: { accept: 'application/vnd.github+json', 'user-agent': 'StrawberryApp-Production-Monitor' },
-      redirect: MONITOR_REDIRECT,
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
-    if (!response.ok) {throw new MonitorCheckError(`GitHub schedule check returned ${response.status}.`);}
-    const data = await response.json() as { workflow_runs?: { created_at?: string }[] };
-    const createdAt = Date.parse(data.workflow_runs?.[0]?.created_at ?? '');
-    const ageMs = Date.now() - createdAt;
-    if (!Number.isFinite(ageMs) || ageMs < 0 || ageMs > GITHUB_MONITOR_MAX_AGE_MS) {
+    // Only Actions writes the source row. Polling GitHub anonymously from shared edge IPs returned 403.
+    const source = await getProductionMonitorStatus(env, 'github-schedule-source');
+    const ageMs = Date.now() - Date.parse(source?.checkedAt ?? '');
+    if (source?.status !== 'healthy' || !Number.isFinite(ageMs) || ageMs < 0 || ageMs > GITHUB_MONITOR_MAX_AGE_MS) {
       throw new MonitorCheckError('No successful scheduled GitHub monitor run in the last 60 minutes.');
     }
-    return { status: 'healthy', details: `last_success=${new Date(createdAt).toISOString()}` };
+    return { status: 'healthy', details: `last_success=${source.checkedAt}` };
   });
 };

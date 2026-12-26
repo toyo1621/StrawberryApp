@@ -1738,42 +1738,52 @@ test('the Worker confirms release skew across observations but flags an unusable
   }
 });
 
-test('a missing GitHub scheduled run alerts once and does not mark production unhealthy', async () => {
+test('only a fresh scheduled success clears the GitHub alert without changing production health', async () => {
   const env = createEnv({
-    GITHUB_MONITOR_RUNS_URL: 'https://api.github.com/repos/example/app/actions/workflows/monitor.yml/runs',
+    MONITOR_GITHUB_SCHEDULE: 'true',
     MONITOR_ALERT_WEBHOOK_URL: 'https://alerts.test/monitor',
   });
   const db = env.DB as unknown as FakeD1Database;
-  const notifications: string[] = [];
   const originalFetch = globalThis.fetch;
   const originalError = console.error;
-  let lastSuccess = Date.now() - 61 * 60 * 1000;
+  const originalNow = Date.now;
+  const now = originalNow();
+  const notifications: string[] = [];
+  const requests: string[] = [];
+  Date.now = () => now;
   globalThis.fetch = async (input, init) => {
-    const url = new URL(String(input));
-    if (url.hostname === 'alerts.test') {
-      const value = JSON.parse(String(init?.body)) as { monitor: string; status: string };
-      notifications.push(`${value.monitor}:${value.status}`);
-      return new Response(null, { status: 204 });
-    }
-    assert.equal(url.searchParams.get('branch'), 'main');
-    assert.equal(url.searchParams.get('event'), 'schedule');
-    assert.equal(url.searchParams.get('status'), 'success');
-    const boundary = url.searchParams.get('created') ?? '';
-    assert.ok(boundary.startsWith('>='));
-    assert.ok(Math.abs(Date.now() - Date.parse(boundary.slice(2)) - 60 * 60 * 1000) < 5_000);
-    return Response.json({ workflow_runs: [{ created_at: new Date(lastSuccess).toISOString(), updated_at: new Date().toISOString() }] });
+    requests.push(String(input));
+    const value = JSON.parse(String(init?.body)) as { monitor: string; status: string };
+    notifications.push(`${value.monitor}:${value.status}`);
+    return new Response(null, { status: 204 });
   };
   console.error = () => undefined;
+  const status = () => db.heartbeats.find(row => row.monitorName === 'github-schedule')?.status;
   try {
     await worker.scheduled({}, env);
+    assert.equal(status(), 'unhealthy');
+    const source: HeartbeatRecord = {
+      monitorName: 'github-schedule-source', status: 'healthy', checkedAt: '', latencyMs: 0, details: '',
+    };
+    db.heartbeats.push(source);
+    for (const timestamp of ['invalid', new Date(now + 1).toISOString(), new Date(now - 3_600_001).toISOString()]) {
+      source.checkedAt = timestamp;
+      await worker.scheduled({}, env);
+      assert.equal(status(), 'unhealthy');
+    }
+    source.checkedAt = new Date(now - 3_600_000).toISOString();
+    source.status = 'unhealthy';
     await worker.scheduled({}, env);
-    assert.equal(db.heartbeats.find((row) => row.monitorName === 'github-schedule')?.status, 'unhealthy');
-    assert.equal(db.heartbeats.some((row) => row.monitorName === 'production'), false);
-    lastSuccess = Date.now();
+    assert.equal(status(), 'unhealthy');
+    source.status = 'healthy';
     await worker.scheduled({}, env);
-    assert.equal(db.heartbeats.find((row) => row.monitorName === 'github-schedule')?.status, 'healthy');
+    await worker.scheduled({}, env);
+    assert.equal(status(), 'healthy');
+    assert.equal(db.heartbeats.some(row => row.monitorName === 'production'), false);
     assert.deepEqual(notifications, ['github-schedule:unhealthy', 'github-schedule:healthy']);
+    assert.deepEqual(requests, [env.MONITOR_ALERT_WEBHOOK_URL, env.MONITOR_ALERT_WEBHOOK_URL]);
   } finally {
+    Date.now = originalNow;
     globalThis.fetch = originalFetch;
     console.error = originalError;
   }

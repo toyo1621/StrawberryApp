@@ -13,7 +13,8 @@
 
 - `.github/workflows/monitor-production.yml` は4本の独立したcronを15分間隔に配置し、Webシェル・実JS bundle・ファビコン・5秒以内の応答、全4モード、島9現行スコープと互換用の旧九州、CORS、API v5・release ID、D1接続、ランキングcache hitと読込先メタデータ、API各要求4秒以内を検査します。Webの `release.json`、APIヘルス本文、`x-release-id` が同一Git SHAから公開されたAPI v5かも照合します。専用トークンでゲームセッションを発行し、テストスコアを登録、非公開履歴で確認し、1件以上削除して再取得時の不在まで検証します。
 - Cloudflare Workerのscheduled handlerも15分ごとにD1とWebを検査し、`service_heartbeats` の `production` 行へ記録します。HTML・APIバージョン・同一公開パスの起動JSを確認し、JSはHEADで検査します。WebとWorkerのGit SHAが異なる初回は `pending`、同じ不一致が次の検査でも続けば障害通知します。起動JSの欠損や非互換は初回から障害です。
-- GitHub側は `/health.monitor` が25分以内に更新されていることを確認します。逆方向はWorkerが公開Actions APIを読み、成功した定期実行の作成時刻が60分以内にない場合は別の `github-schedule` 行、構造化ログ、設定済みWebhookへ記録します。古い実行の再実行で欠測を埋めたことにはせず、Web/API停止とも混同しません。
+- GitHub側は `/health.monitor` が25分以内に更新されていることを確認します。逆方向は `Record scheduled monitor success` がmainの定期監視成功後に、既存のproduction環境のCloudflare認証で実行作成時刻をD1の `github-schedule-source` に記録します。WorkerからGitHubへの匿名照会は行いません。Cloudflare Cronは成功時刻が60分以内にない場合、別の `github-schedule` 行、構造化ログ、設定済みWebhookへ記録します。Web/API停止とは区別します。
+- 欠測時は定期実行の履歴と記録ジョブの成否を確認します。記録だけを復旧するには `gh workflow run record-monitor-success.yml --ref main` を実行します。GitHubの認証付きAPIから直近の成功した定期実行を取得し、元の作成時刻のみを記録します。古い再実行や手動の疎通試験では欠測は消えません。次回のCloudflare Cronで判定を確認します。
 - Pages公開workflowはデプロイ直後に同じ検査を行います。
 - Worker Observabilityは全リクエストを対象に有効化し、5xxをリクエストID付きJSONログで記録します。
 - 公開ランキング応答の `x-rankings-cache`、`x-d1-region`、`x-d1-primary` でcache利用と読込先を切り分けられます。D1 read replicationは公開workflowが `auto` を確認してからWorkerを公開します。
