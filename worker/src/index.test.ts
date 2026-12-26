@@ -840,6 +840,7 @@ test('coalesces concurrent leaderboard cache misses and reads through a replica 
     await context.drain();
 
     assert.equal(responses.every((response) => response.status === 200), true);
+    assert.equal(responses.every((response) => response.headers.get('cache-control') === 'no-store'), true);
     assert.equal(db.rankingQueryCount, 1);
     assert.deepEqual(db.sessionConstraints, ['first-unconstrained']);
     assert.equal(responses[0].headers.get('x-d1-region'), 'LOCAL');
@@ -847,6 +848,7 @@ test('coalesces concurrent leaderboard cache misses and reads through a replica 
 
     const cached = await worker.fetch(new Request(requestUrl), env);
     assert.equal(cached.headers.get('x-rankings-cache'), 'hit');
+    assert.equal(cached.headers.get('cache-control'), 'no-store');
     assert.equal(db.rankingQueryCount, 1);
   } finally {
     restoreCache();
