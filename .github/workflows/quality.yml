@@ -42,6 +42,9 @@ jobs:
       - name: End-to-end, responsive, accessibility, and performance tests
         run: npm run test:e2e && npm run test:e2e:ranking
 
+      - name: Verify cross-tab retry timing repeatedly without Playwright retries
+        run: npm run test:e2e:ranking -- --project=desktop-webkit --grep "pending retry delay survives reload" --repeat-each=10 --retries=0
+
       - name: Build production web app
         run: npm run build:web
         env:

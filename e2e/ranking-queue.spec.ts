@@ -379,7 +379,8 @@ test('pending sync respects the server retry delay in the same tab', async ({ pa
     }]));
   });
   await page.goto('/');
-  await expect.poll(() => posts).toBe(1);
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('strawberry_pending_retry_after_v1'))).not.toBeNull();
+  expect(posts).toBe(1);
   await page.clock.fastForward(31_000);
   expect(posts).toBe(1);
   await page.clock.fastForward(60_000);
@@ -390,9 +391,10 @@ test('pending sync respects the server retry delay in the same tab', async ({ pa
 test('pending retry delay survives reload and prevents another tab from retrying early', async ({ page, context }, testInfo) => {
   test.skip(testInfo.project.name !== 'desktop-webkit', 'Exercise shared retry timing in WebKit.');
   const start = new Date('2026-11-26T00:00:00.000Z');
+  const deadline = start.getTime() + 60_000;
+  await context.clock.setFixedTime(start);
   let posts = 0;
   const setup = async (tab: Page) => {
-    await tab.clock.install({ time: start });
     await setupRankingFixture(tab, 'published');
     await tab.route('http://127.0.0.1:43999/scores', async (route) => {
       const headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'authorization,content-type',
@@ -408,8 +410,9 @@ test('pending retry delay survives reload and prevents another tab from retrying
     });
   };
   await setup(page);
-  await page.goto('/');
-  test.skip(!(await page.evaluate(() => Boolean(navigator.locks))), 'Web Locks is unavailable.');
+  // The app starts syncing on mount; seeding a live page could consume the first 429 before reload.
+  await page.goto('/__strawberry_preview_health');
+  expect(await page.evaluate(() => Boolean(navigator.locks))).toBe(true);
   await page.evaluate(() => {
     localStorage.setItem('player_private_token_v1', 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee');
     localStorage.setItem('strawberry_pending_scores_v1', JSON.stringify([{
@@ -418,22 +421,28 @@ test('pending retry delay survives reload and prevents another tab from retrying
       gameSessionId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', gameSessionExpiresAt: new Date(Date.now() + 900_000).toISOString(),
     }]));
   });
-  await page.reload();
-  await expect.poll(() => page.evaluate(() => localStorage.getItem('strawberry_pending_retry_after_v1'))).not.toBeNull();
+  const retryDeadline = (tab: Page) => tab.evaluate(() => localStorage.getItem('strawberry_pending_retry_after_v1'));
+  const limited = page.waitForResponse(response => response.url().endsWith('/scores') && response.status() === 429);
+  await page.goto('/');
+  await limited;
+  await expect.poll(() => retryDeadline(page)).toBe(String(deadline));
   expect(posts).toBe(1);
   await page.reload();
+  await expect(page.getByLabel('プレイヤー名')).toBeVisible();
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
-  await page.clock.fastForward(1_000);
+  expect(await retryDeadline(page)).toBe(String(deadline));
   expect(posts).toBe(1);
   await page.close();
   const other = await context.newPage();
   try {
     await setup(other);
+    await context.clock.setFixedTime(new Date(deadline - 1));
     await other.goto('/');
-    await other.clock.fastForward(31_000);
+    await expect(other.getByLabel('プレイヤー名')).toBeVisible();
     await other.evaluate(() => window.dispatchEvent(new Event('online')));
+    expect(await retryDeadline(other)).toBe(String(deadline));
     expect(posts).toBe(1);
-    await other.clock.fastForward(31_000);
+    await context.clock.setFixedTime(new Date(deadline));
     await other.evaluate(() => window.dispatchEvent(new Event('online')));
     await expect(other.getByText('1件の保存待ちスコアをランキングへ同期しました。')).toBeVisible();
     expect(posts).toBe(2);
