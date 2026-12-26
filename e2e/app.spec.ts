@@ -296,31 +296,30 @@ test('island regions use a stable three-column grid without horizontal overflow'
   )).toBe(false);
 });
 
-test('a player can start and answer every mode without page errors or external flag requests', async ({ page }) => {
-  const externalFlagRequests: string[] = [];
-  const pageErrors: string[] = [];
-  page.on('request', (request) => {
-    if (new URL(request.url()).hostname === 'cdn.jsdelivr.net') {
-      externalFlagRequests.push(request.url());
-    }
-  });
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-
-  const modes = [
-    { label: 'いちご', title: 'いちごつめ！' },
-    { label: '島', title: '島つめ！' },
-    { label: '国旗', title: '国旗つめ！' },
-    { label: '色', title: '色つめ！' },
-  ];
-
-  for (const mode of modes) {
+for (const mode of [
+  { label: 'いちご', title: 'いちごつめ！' },
+  { label: '島', title: '島つめ！' },
+  { label: '国旗', title: '国旗つめ！' },
+  { label: '色', title: '色つめ！' },
+]) {
+  test(`${mode.label} starts from a fresh visit, accepts an answer and restores the name on reload`, async ({ page }) => {
+    const externalFlagRequests: string[] = [];
+    const pageErrors: string[] = [];
+    page.on('request', (request) => {
+      if (new URL(request.url()).hostname === 'cdn.jsdelivr.net') {externalFlagRequests.push(request.url());}
+    });
+    page.on('pageerror', (error) => pageErrors.push(error.message));
     await page.goto('/');
     expect(new URL(page.url()).pathname).toBe('/StrawberryApp/');
-    await page.getByLabel('プレイヤー名').fill('E2Eプレイヤー');
-    await page.getByRole('button', { name: `${mode.label}モードを選択` }).click();
-    await expect(page.getByRole('button', { name: `${mode.label}モードを選択` })).toHaveAttribute('aria-pressed', 'true');
+    const name = page.getByRole('textbox', { name: 'プレイヤー名' });
+    await expect(name).toHaveAccessibleDescription('ランキング参加時に名前が公開されます。');
+    const select = page.getByRole('button', { name: `${mode.label}モードを選択` });
+    await select.click();
+    await expect(select).toHaveAttribute('aria-pressed', 'true');
+    await name.fill('E2Eプレイヤー');
+    await expect(page.getByText('8 / 12文字', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: `${mode.label}モードでゲームを開始` }).click();
-
+    await expect(page.getByRole('region', { name: `${mode.label}モードのプレイ画面` })).toBeVisible();
     const choices = page.getByRole('button', { name: /選択肢[12]、/ });
     await expect(choices).toHaveCount(2);
     if (mode.label !== 'いちご') {
@@ -341,11 +340,12 @@ test('a player can start and answer every mode without page errors or external f
     expect(exitBox?.height).toBeGreaterThanOrEqual(44);
     await exitButton.click();
     await expect(page.getByRole('heading', { name: mode.title })).toBeVisible();
-  }
-
-  expect(externalFlagRequests).toEqual([]);
-  expect(pageErrors).toEqual([]);
-});
+    await page.reload();
+    await expect(name).toHaveValue('E2Eプレイヤー');
+    expect(externalFlagRequests).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+}
 
 for (const enabled of [true, false]) {
   const title = enabled ? 'a haptic failure does not interrupt answers in any game mode'
