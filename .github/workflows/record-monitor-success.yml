@@ -1,0 +1,50 @@
+name: Record scheduled monitor success
+
+on:
+  workflow_run:
+    workflows: ["Monitor Production"]
+    branches: [main]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  record:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      github.repository == 'toyo1621/StrawberryApp' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.event == 'schedule' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    environment:
+      name: production
+      deployment: false
+    steps:
+      # Never execute a triggering run's checkout or artifacts with production secrets.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Read successful scheduled run metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
+            jq -e '.workflow_run' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/monitor-run.json"
+          else
+            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/monitor-production.yml/runs?event=schedule&status=success&branch=main&per_page=1" \
+              --jq '.workflow_runs[0]' > "$RUNNER_TEMP/monitor-run.json"
+          fi
+      - name: Store original creation time without advancing it on reruns
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          D1_DATABASE_ID: d0174a55-3491-496b-a9ad-be050121fbb2
+        run: node scripts/record-monitor-success.mjs "$RUNNER_TEMP/monitor-run.json"

@@ -15,7 +15,7 @@ crons = ["*/15 * * * *"]
 [vars]
 ALLOWED_ORIGINS = "https://toyo1621.github.io,http://localhost:3000,http://localhost:8081,http://localhost:19006"
 WEB_APP_URL = "https://toyo1621.github.io/StrawberryApp"
-GITHUB_MONITOR_RUNS_URL = "https://api.github.com/repos/toyo1621/StrawberryApp/actions/workflows/monitor-production.yml/runs"
+MONITOR_GITHUB_SCHEDULE = "true"
 
 [[d1_databases]]
 binding = "DB"

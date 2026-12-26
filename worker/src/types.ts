@@ -4,7 +4,7 @@ export interface Env {
   RATE_LIMIT_SALT?: string;
   MODERATION_ADMIN_TOKEN?: string;
   WEB_APP_URL?: string;
-  GITHUB_MONITOR_RUNS_URL?: string;
+  MONITOR_GITHUB_SCHEDULE?: string;
   MONITOR_ALERT_WEBHOOK_URL?: string;
   CF_VERSION_METADATA?: {
     id: string;

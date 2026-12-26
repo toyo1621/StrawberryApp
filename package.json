@@ -26,7 +26,7 @@
     "test:worker": "tsc -p worker/tsconfig.test.json && node --test --experimental-test-coverage --test-coverage-include='.tmp/worker-tests/*.js' --test-coverage-exclude='.tmp/worker-tests/*.test.js' --test-coverage-lines=91 --test-coverage-branches=81 --test-coverage-functions=92 .tmp/worker-tests/*.test.js",
     "test:db": "node scripts/test-d1-schema.mjs",
     "test:integration": "node scripts/test-worker-integration.mjs",
-    "test:operational": "node scripts/test-operational-contracts.mjs && node --test scripts/test-native-build.mjs scripts/test-monitor-incident.mjs",
+    "test:operational": "node scripts/test-operational-contracts.mjs && node --test scripts/test-native-build.mjs scripts/test-monitor-incident.mjs scripts/test-record-monitor-success.mjs",
     "test:e2e": "playwright test",
     "test:e2e:ranking": "playwright test --config playwright.moderation.config.ts",
     "check": "npm run check:quality && npm run audit:high",

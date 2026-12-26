@@ -225,6 +225,7 @@ const workflowSources = await Promise.all([
   'deploy-worker.yml',
   'mobile-release.yml',
   'monitor-production.yml',
+  'record-monitor-success.yml',
   'codeql.yml',
 ].map((file) => readFile(new URL(`../.github/workflows/${file}`, import.meta.url), 'utf8')));
 requireValue(
