@@ -347,61 +347,54 @@ test('a player can start and answer every mode without page errors or external f
   expect(pageErrors).toEqual([]);
 });
 
-test('a haptic failure does not interrupt answers in any game mode', async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name !== 'desktop-webkit', 'Exercise unavailable haptics in WebKit.');
-  await page.addInitScript(() => {
-    Math.random = () => 0.5;
-    (window as unknown as { hapticCalls: number }).hapticCalls = 0;
-    Object.defineProperty(navigator, 'vibrate', { configurable: true, value: () => {
-      (window as unknown as { hapticCalls: number }).hapticCalls += 1;
-      throw new Error('haptics unavailable');
-    } });
-    (window as unknown as { hapticFailures: number }).hapticFailures = 0;
-    window.addEventListener('unhandledrejection', (event) => {
-      (window as unknown as { hapticFailures: number }).hapticFailures += 1;
-      event.preventDefault();
-    });
-  });
-  for (const mode of ['いちご', '島', '色', '国旗']) {
+for (const enabled of [true, false]) {
+  const title = enabled ? 'a haptic failure does not interrupt answers in any game mode'
+    : 'all game modes respect the disabled haptics setting';
+  test(title, async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'desktop-webkit', 'Exercise haptic preferences and failures in WebKit.');
+    await page.addInitScript((hapticsEnabled) => {
+      Math.random = () => 0.5;
+      localStorage.setItem('app_settings', JSON.stringify({ darkMode: false, hapticsEnabled, onlineRankingsEnabled: false }));
+      const observations = { calls: 0, failures: 0 };
+      Object.assign(window, { haptics: observations });
+      Object.defineProperty(navigator, 'vibrate', { configurable: true, value: () => {
+        observations.calls += 1;
+        throw new Error('haptics unavailable');
+      } });
+      window.addEventListener('unhandledrejection', (event) => {
+        observations.failures += 1;
+        event.preventDefault();
+      });
+    }, enabled);
     await page.goto('/');
-    await page.getByLabel('プレイヤー名').fill('Haptics QA');
-    await page.getByRole('button', { name: `${mode}モードを選択` }).click();
-    await page.getByRole('button', { name: `${mode}モードでゲームを開始` }).click();
-    const choices = page.getByRole('button', { name: /^選択肢[12]、/ });
-    await expect(choices).toHaveCount(2);
-    await expect(choices.first()).toBeEnabled();
-    await choices.first().click();
-    await expect(choices.last()).toBeEnabled();
-    await choices.last().click();
-    await expect(choices.first()).toBeEnabled();
-    await expect(page.getByText(/^スコア:/)).not.toHaveText('スコア: 0');
-    expect(await page.evaluate(() => (window as unknown as { hapticCalls: number }).hapticCalls)).toBe(2);
-    expect(await page.evaluate(() => (window as unknown as { hapticFailures: number }).hapticFailures)).toBe(0);
-  }
-});
-
-test('all game modes respect the disabled haptics setting', async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name !== 'desktop-webkit', 'Exercise the haptics preference in WebKit.');
-  await page.addInitScript(() => {
-    localStorage.setItem('app_settings', JSON.stringify({ darkMode: false, hapticsEnabled: false, onlineRankingsEnabled: false }));
-    (window as unknown as { hapticCalls: number }).hapticCalls = 0;
-    Object.defineProperty(navigator, 'vibrate', { configurable: true, value: () => {
-      (window as unknown as { hapticCalls: number }).hapticCalls += 1;
-      return true;
-    } });
+    await expect(page.getByText('このプレイの名前は公開されません。')).toBeVisible();
+    const name = page.getByRole('textbox', { name: 'プレイヤー名' });
+    await name.fill('Haptics QA');
+    let expectedCalls = 0;
+    for (const mode of ['いちご', '島', '色', '国旗']) {
+      await test.step(mode, async () => {
+        await expect(name).toHaveValue('Haptics QA');
+        await page.getByRole('button', { name: `${mode}モードを選択` }).click();
+        await page.getByRole('button', { name: `${mode}モードでゲームを開始` }).click();
+        const game = page.getByRole('region', { name: `${mode}モードのプレイ画面` });
+        await expect(game).toBeVisible();
+        const choices = game.getByRole('button', { name: /^選択肢[12]、/ });
+        await expect(choices).toHaveCount(2);
+        await expect(choices.first()).toBeEnabled();
+        await choices.first().click();
+        await expect(choices.last()).toBeEnabled();
+        await choices.last().click();
+        await expect(choices.first()).toBeEnabled();
+        await expect(game.getByText(/^スコア:/)).toHaveText('スコア: 1');
+        if (enabled) {expectedCalls += 2;}
+        expect(await page.evaluate(() => (window as unknown as { haptics: object }).haptics))
+          .toEqual({ calls: expectedCalls, failures: 0 });
+        await game.getByRole('button', { name: 'ゲームをやめてホームに戻る' }).click();
+        await expect(name).toBeVisible();
+      });
+    }
   });
-  for (const mode of ['いちご', '島', '色', '国旗']) {
-    await page.goto('/');
-    await page.getByLabel('プレイヤー名').fill('Haptics QA');
-    await page.getByRole('button', { name: `${mode}モードを選択` }).click();
-    await page.getByRole('button', { name: `${mode}モードでゲームを開始` }).click();
-    const choices = page.getByRole('button', { name: /^選択肢[12]、/ });
-    await expect(choices.first()).toBeEnabled();
-    await choices.first().click();
-    await expect(choices.last()).toBeEnabled();
-    expect(await page.evaluate(() => (window as unknown as { hapticCalls: number }).hapticCalls)).toBe(0);
-  }
-});
+}
 
 test('wall clock changes during play do not end or extend the game', async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== 'desktop-webkit', 'Exercise wall clock changes in WebKit.');
