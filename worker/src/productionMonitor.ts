@@ -6,6 +6,8 @@ const MONITOR_NAME = 'production';
 const GITHUB_MONITOR_NAME = 'github-schedule';
 const GITHUB_MONITOR_MAX_AGE_MS = 60 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 10_000;
+// workerd rejects redirect: 'error'. Manual mode returns 3xx to the response.ok checks without following it.
+const MONITOR_REDIRECT = 'manual';
 const COMMIT_SHA = /^[0-9a-f]{40}$/;
 class MonitorCheckError extends Error {}
 
@@ -87,7 +89,7 @@ const notifyTransition = async (
   }
   const response = await fetch(webhook, {
     method: 'POST',
-    redirect: 'error',
+    redirect: MONITOR_REDIRECT,
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       service: 'StrawberryApp',
@@ -137,7 +139,7 @@ const verifyWebBundles = async (base: URL, html: string): Promise<void> => {
     }
     const response = await fetch(asset, {
       method: 'HEAD',
-      redirect: 'error',
+      redirect: MONITOR_REDIRECT,
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     if (!response.ok || !response.headers.get('content-type')?.includes('javascript')) {
@@ -151,12 +153,12 @@ const verifyWebRelease = async (webAppUrl: string): Promise<string> => {
   const [pageResponse, releaseResponse] = await Promise.all([
     fetch(base, {
       headers: { 'cache-control': 'no-cache' },
-      redirect: 'error',
+      redirect: MONITOR_REDIRECT,
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     }),
     fetch(new URL('release.json', base), {
       headers: { 'cache-control': 'no-cache' },
-      redirect: 'error',
+      redirect: MONITOR_REDIRECT,
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     }),
   ]);
@@ -269,6 +271,7 @@ export const runGithubScheduleMonitor = async (env: Env): Promise<void> => {
     }
     const response = await fetch(url, {
       headers: { accept: 'application/vnd.github+json', 'user-agent': 'StrawberryApp-Production-Monitor' },
+      redirect: MONITOR_REDIRECT,
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     if (!response.ok) {throw new MonitorCheckError(`GitHub schedule check returned ${response.status}.`);}

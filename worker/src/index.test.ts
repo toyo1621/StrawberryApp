@@ -1495,12 +1495,12 @@ test('scheduled maintenance removes both transient data sets', async () => {
 const monitorWebFixture = (
   url: string, init?: RequestInit, release = 'a'.repeat(40), bundle?: { status: number; contentType: string },
 ) => {
+  assert.equal(init?.redirect, 'manual');
   if (url.endsWith('/release.json')) {
     return Response.json({ release, apiVersion: RANKINGS_API_VERSION });
   }
   if (url.endsWith('/app.js')) {
     assert.equal(init?.method, 'HEAD');
-    assert.equal(init?.redirect, 'error');
     return new Response(null, {
       status: bundle?.status ?? 200,
       headers: { 'content-type': bundle?.contentType ?? 'application/javascript' },
@@ -1525,9 +1525,9 @@ test('scheduled monitoring retries failed alerts and does not repeat acknowledge
   globalThis.fetch = async (input, init) => {
     const url = String(input);
     if (url === 'https://alerts.test/monitor') {
-      assert.equal(init?.redirect, 'error');
+      assert.equal(init?.redirect, 'manual');
       notifications.push(JSON.parse(String(init?.body)) as { status: string });
-      return new Response(null, { status: webhookHealthy ? 204 : 503 });
+      return webhookHealthy ? new Response(null, { status: 204 }) : Response.redirect('https://redirect.test/', 307);
     }
     if (!webHealthy) {
       return new Response('unavailable', { status: 503 });
