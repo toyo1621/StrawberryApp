@@ -175,8 +175,9 @@ const fetchCacheableLeaderboard = async () => {
   if (!['hit', 'miss', 'stale'].includes(cacheStatus)) {
     throw new Error(`The cacheable leaderboard returned an invalid cache status: ${cacheStatus}.`);
   }
-  if (!response.headers.get('cache-control')?.includes('max-age=30')) {
-    throw new Error('The cacheable leaderboard is missing its 30 second fresh TTL.');
+  // A browser cache would skip the moderation and deletion checks on each edge hit.
+  if (response.headers.get('cache-control') !== 'no-store') {
+    throw new Error('Anonymous leaderboard responses must use Cache-Control: no-store.');
   }
   if (!['true', 'false'].includes(response.headers.get('x-d1-primary'))) {
     throw new Error('The cacheable leaderboard is missing D1 primary metadata.');
