@@ -25,7 +25,10 @@ flowchart LR
 | 領域 | 主なファイル | 責務 |
 | --- | --- | --- |
 | 画面遷移・ゲーム制御 | `src/App.tsx`, `src/components/AppScreenRouter.tsx`, `src/App.styles.ts` | 画面状態、ゲーム開始・終了、画面ルーティング、スタイル |
-| 起動・復帰・定期同期 | `src/hooks/useAppData.ts` | 設定、名前、ランキング、保留投稿同期、アセット先読込 |
+| 起動・復帰・定期同期 | `src/hooks/useAppData.ts` | 設定、名前、保留投稿同期 |
+| ホーム・結果 | `src/components/PlayLayout.tsx`, `src/components/StartForm.tsx`, `src/components/ui/PlayerNameField.tsx` | 画面幅で配置だけを変更。名前の下書きはランキングから分離し、入力欄はマイページと共通化 |
+| 時計 | `src/hooks/useGameTimer.ts`, `src/domain/gameTimer.ts` | 回答の有効性は締切で判定。表示更新はゲーム枠とフィーバー判定だけが購読 |
+| モード専用データ | `src/data/countries.ts`, `src/data/colors.ts` | ホームに同梱しないよう該当モードから直接参照 |
 | 共通ゲーム枠 | `src/components/game/GameFrame.tsx` | 終了操作、得点、残り時間、進捗の配色とアクセシビリティ |
 | 画面遷移支援 | `src/domain/navigation.ts`, `src/hooks/useHardwareBackNavigation.ts`, `src/hooks/useScreenAnnouncement.ts` | Androidの戻る層級、画面遷移の読み上げ |
 | モード定義 | `contracts/rankings.json`, `src/generated/rankingContract.ts`, `src/gameConfig.ts` | API種別、期間、島地域の正本と生成物、表示名、単位、配色、順序 |
@@ -58,7 +61,7 @@ flowchart LR
 
 通常の公開読込はD1 Sessions APIの `first-unconstrained` で最寄りの利用可能なレプリカを許可します。投稿成功直後のBearer付き公開読込、本人マーカー照合、本人履歴・自己ベストは `first-primary`、投稿と削除はprimaryへ送ります。所有者あり・移行前データを別CTEへ分け、公開集計用2索引と本人照合用部分インデックスを利用します。
 
-起動時は `useAppData.ts` が最初に設定を読み、ランキング取得、名前読込、設定に従った保留スコア同期を `Promise.allSettled` で並列実行します。ランキングはモード単位で部分成功させ、キャッシュ表示と失敗を画面で区別します。設定更新、ランキングキャッシュのread-modify-write、保留キューの読込・同期・追加・削除は保存領域ごとの非同期mutexで直列化し、同時操作で更新が失われないようにします。
+起動時は `useAppData.ts` が設定と名前を並行して読み、設定が確定してオンライン参加が有効な場合だけ保留スコアを同期します。`useLeaderboard.ts` は表示中のモード・地域・期間のみ取得し、最新・キャッシュ・失敗を区別します。設定更新、ランキングキャッシュのread-modify-write、保留キューの読込・同期・追加・削除は保存領域ごとの非同期mutexで直列化し、同時操作で更新が失われないようにします。
 
 ## API契約
 

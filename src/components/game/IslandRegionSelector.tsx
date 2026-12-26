@@ -22,11 +22,11 @@ const IslandRegionSelector: React.FC<IslandRegionSelectorProps> = ({
 }) => {
   const theme = getTheme(darkMode);
   const { width } = useGameViewport();
-  const compact = width < 480;
+  const compact = width < 480 || (width >= 760 && width < 850);
   const accent = GAME_MODE_CONFIG[GameMode.ISLAND].accent;
 
   return (
-    <View style={styles.container} accessibilityLabel="島の出題エリア">
+    <View role="group" style={styles.container} accessibilityLabel="島の出題エリア">
       <Text style={[styles.heading, { color: theme.text }]}>出題エリア</Text>
       <View style={styles.options}>
         {ISLAND_REGION_OPTIONS.map((option) => {
@@ -111,8 +111,8 @@ const styles = StyleSheet.create({
   },
   count: {
     fontFamily: MARU_GOTHIC_FONT,
-    fontSize: 11,
-    lineHeight: 15,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: FONT_WEIGHT_SEMIBOLD,
   },
 });

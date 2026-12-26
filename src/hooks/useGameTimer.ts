@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
-import { adjustDeadlineByTicks, GAME_TICK_MS, remainingTicksAt } from '../domain/gameTimer';
+import { adjustDeadlineByTicks, createTimerDisplay, GAME_TICK_MS, remainingTicksAt, type TimerDisplay } from '../domain/gameTimer';
 import { accountForSuspension, elapsedTimeNow } from '../domain/elapsedTime';
 
 type GameTimerOptions = {
@@ -17,11 +17,11 @@ type GameTimer = {
   isPlaying: () => boolean;
   gameEnded: boolean;
   gameEndedRef: React.MutableRefObject<boolean>;
-  timeLeft: number;
+  timer: TimerDisplay;
 };
 
 export const useGameTimer = ({ initialTicks, maximumDurationTicks, onExpire, ready = true, waitingForImages = false, onStart }: GameTimerOptions): GameTimer => {
-  const [timeLeft, setTimeLeft] = useState(initialTicks);
+  const [timer] = useState(() => createTimerDisplay(initialTicks));
   const [gameEnded, setGameEnded] = useState(false);
   const deadlineRef = useRef(0);
   const hardDeadlineRef = useRef(0);
@@ -48,10 +48,10 @@ export const useGameTimer = ({ initialTicks, maximumDurationTicks, onExpire, rea
 
     gameEndedRef.current = true;
     setGameEnded(true);
-    setTimeLeft(0);
+    timer.update(0);
     stopInterval();
     onExpireRef.current(endedAt);
-  }, [stopInterval]);
+  }, [stopInterval, timer]);
 
   const readRemainingTime = useCallback(() => {
     const now = elapsedTimeNow();
@@ -72,11 +72,11 @@ export const useGameTimer = ({ initialTicks, maximumDurationTicks, onExpire, rea
 
   const updateTime = useCallback(() => {
     const remaining = readRemainingTime();
-    setTimeLeft((current) => current === remaining ? current : remaining);
+    timer.update(remaining);
     if (remaining === 0) {
       finish(Math.min(deadlineRef.current, hardDeadlineRef.current));
     }
-  }, [finish, readRemainingTime]);
+  }, [finish, readRemainingTime, timer]);
 
   useEffect(() => {
     if (!ready) {return undefined;}
@@ -126,5 +126,5 @@ export const useGameTimer = ({ initialTicks, maximumDurationTicks, onExpire, rea
     if (readRemainingTime() === 0) {finish(elapsedTimeNow());} else {updateTime();}
   }, [finish, readRemainingTime, updateTime]);
 
-  return { adjustTime, isPlaying, gameEnded, gameEndedRef, timeLeft };
+  return { adjustTime, isPlaying, gameEnded, gameEndedRef, timer };
 };

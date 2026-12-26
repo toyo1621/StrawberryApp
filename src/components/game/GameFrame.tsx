@@ -1,8 +1,9 @@
-import React, { type ReactNode } from 'react';
+import React, { type ReactNode, useSyncExternalStore } from 'react';
 import { Platform, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { FONT_WEIGHT_BOLD, FONT_WEIGHT_SEMIBOLD, MARU_GOTHIC_FONT } from '../../constants/fonts';
 import { GAME_MODE_CONFIG } from '../../gameConfig';
-import { ticksToSeconds } from '../../gameRules';
+import { GAMEPLAY_RULES, ticksToSeconds } from '../../gameRules';
+import type { TimerDisplay } from '../../domain/gameTimer';
 import { getTheme } from '../../theme';
 import { GameMode } from '../../types';
 import { useShortGameViewport } from '../GameViewport';
@@ -11,37 +12,87 @@ import { useScreenEntry } from '../ui/ScreenHeading';
 type GameFrameProps = {
   mode: GameMode;
   score: number;
-  timeLeft: number;
-  initialTimeTicks: number;
-  dangerThresholdTicks: number;
+  timer: TimerDisplay;
   darkMode: boolean;
   onBackToHome?: () => void;
   context?: ReactNode;
-  specialBarColor?: string;
+  fever?: boolean;
   children: ReactNode;
 };
 
-const GameFrame: React.FC<GameFrameProps> = ({
-  mode,
-  score,
-  timeLeft,
-  initialTimeTicks,
-  dangerThresholdTicks,
-  darkMode,
-  onBackToHome,
-  context,
-  specialBarColor,
-  children,
-}) => {
+type ControlsProps = Omit<GameFrameProps, 'context' | 'children'>;
+
+const GameControls = ({ mode, score, timer, darkMode, onBackToHome, fever }: ControlsProps) => {
   const theme = getTheme(darkMode);
   const shortScreen = useShortGameViewport();
   const config = GAME_MODE_CONFIG[mode];
-  const entryRef = useScreenEntry<View>();
-  const displayTime = (timeLeft / 10).toFixed(1);
+  const accent = darkMode ? config.accentDark : config.accent;
+  const { initialTimeTicks, dangerThresholdTicks } = GAMEPLAY_RULES[mode];
+  const timeLeft = useSyncExternalStore(timer.subscribe, timer.read);
+  const displayTime = ticksToSeconds(timeLeft).toFixed(1);
   const cappedTimeTicks = Math.min(timeLeft, initialTimeTicks);
   const progress = Math.max(0, Math.min(100, (timeLeft / initialTimeTicks) * 100));
-  const progressColor = specialBarColor
-    ?? (timeLeft <= dangerThresholdTicks ? '#dc2626' : darkMode ? config.accentDark : config.accent);
+  const lowTime = timeLeft <= dangerThresholdTicks;
+  const progressColor = fever ? (darkMode ? '#facc15' : '#854d0e') : lowTime ? theme.danger : accent;
+  return (
+    <>
+      <View style={shortScreen && styles.controlsShort}>
+        {onBackToHome && (
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel="ゲームをやめてホームに戻る"
+            onPress={onBackToHome}
+            style={[
+              styles.homeButton,
+              shortScreen && styles.homeButtonShort,
+              { backgroundColor: config.tint, borderColor: config.accent },
+              darkMode && { backgroundColor: config.tintDark, borderColor: config.accentDark },
+            ]}
+          >
+            <Text style={[styles.homeButtonText, { color: accent }]}>
+              {shortScreen ? 'やめる' : 'ゲームをやめる'}
+            </Text>
+          </TouchableOpacity>
+        )}
+        <View style={[styles.header, shortScreen && styles.headerShort]}>
+          <Text
+            accessibilityLiveRegion="polite"
+            style={[styles.statText, shortScreen && styles.statTextShort, { color: accent }]}
+          >
+            スコア: {score}
+          </Text>
+          <Text accessibilityLabel={`残り時間${displayTime}秒`} style={[styles.statText, shortScreen && styles.statTextShort, { color: lowTime ? theme.danger : theme.text }]}>時間: {displayTime}</Text>
+        </View>
+      </View>
+      <Text accessibilityLiveRegion="polite" style={styles.timeWarning}>
+        {lowTime && timeLeft > 0 ? `残り${ticksToSeconds(dangerThresholdTicks)}秒以下` : ''}
+      </Text>
+      <View
+        accessibilityRole="progressbar"
+        accessibilityLabel="残り時間"
+        aria-valuemin={0}
+        aria-valuemax={ticksToSeconds(initialTimeTicks)}
+        aria-valuenow={ticksToSeconds(cappedTimeTicks)}
+        aria-valuetext={`残り${displayTime}秒`}
+        accessibilityValue={{
+          min: 0,
+          max: ticksToSeconds(initialTimeTicks),
+          now: ticksToSeconds(cappedTimeTicks),
+          text: `残り${displayTime}秒`,
+        }}
+        style={[styles.timeBarContainer, shortScreen && styles.timeBarContainerShort, { backgroundColor: darkMode ? theme.input : theme.border }]}
+      >
+        <View style={[styles.timeBar, { backgroundColor: progressColor, width: `${progress}%` }]} />
+      </View>
+    </>
+  );
+};
+
+const GameFrame: React.FC<GameFrameProps> = ({ children, context, ...controls }) => {
+  const theme = getTheme(controls.darkMode);
+  const shortScreen = useShortGameViewport();
+  const config = GAME_MODE_CONFIG[controls.mode];
+  const entryRef = useScreenEntry<View>();
 
   return (
     <ScrollView style={styles.scroll} contentContainerStyle={[styles.scrollContent, shortScreen && styles.scrollContentShort]}>
@@ -52,51 +103,7 @@ const GameFrame: React.FC<GameFrameProps> = ({
         tabIndex={Platform.OS === 'web' ? -1 : undefined}
         style={[styles.container, shortScreen && styles.containerShort, { backgroundColor: theme.surface, borderColor: theme.border }]}
       >
-        <View style={shortScreen && styles.controlsShort}>
-          {onBackToHome && (
-            <TouchableOpacity
-              accessibilityRole="button"
-              accessibilityLabel="ゲームをやめてホームに戻る"
-              onPress={onBackToHome}
-              style={[
-                styles.homeButton,
-                shortScreen && styles.homeButtonShort,
-                { backgroundColor: config.tint, borderColor: config.accent },
-                darkMode && { backgroundColor: config.tintDark, borderColor: config.accentDark },
-              ]}
-            >
-              <Text style={[styles.homeButtonText, { color: darkMode ? config.accentDark : config.accent }]}>
-                {shortScreen ? 'やめる' : 'ゲームをやめる'}
-              </Text>
-            </TouchableOpacity>
-          )}
-          <View style={[styles.header, shortScreen && styles.headerShort]}>
-            <Text
-              accessibilityLiveRegion="polite"
-              style={[styles.statText, shortScreen && styles.statTextShort, { color: darkMode ? config.accentDark : config.accent }]}
-            >
-              スコア: {score}
-            </Text>
-            <Text accessibilityLabel={`残り時間${displayTime}秒`} style={[styles.statText, shortScreen && styles.statTextShort, { color: theme.text }]}>時間: {displayTime}</Text>
-          </View>
-        </View>
-        <View
-          accessibilityRole="progressbar"
-          accessibilityLabel="残り時間"
-          aria-valuemin={0}
-          aria-valuemax={ticksToSeconds(initialTimeTicks)}
-          aria-valuenow={ticksToSeconds(cappedTimeTicks)}
-          aria-valuetext={`残り${displayTime}秒`}
-          accessibilityValue={{
-            min: 0,
-            max: ticksToSeconds(initialTimeTicks),
-            now: ticksToSeconds(cappedTimeTicks),
-            text: `残り${displayTime}秒`,
-          }}
-          style={[styles.timeBarContainer, shortScreen && styles.timeBarContainerShort, { backgroundColor: theme.border }]}
-        >
-          <View style={[styles.timeBar, { backgroundColor: progressColor, width: `${progress}%` }]} />
-        </View>
+        <GameControls {...controls} />
         {context}
         {children}
       </View>
@@ -105,6 +112,7 @@ const GameFrame: React.FC<GameFrameProps> = ({
 };
 
 const styles = StyleSheet.create({
+  timeWarning: { position: 'absolute', width: 1, height: 1, overflow: 'hidden', opacity: 0 },
   scroll: { flex: 1 },
   scrollContent: { flexGrow: 1, padding: 12 },
   scrollContentShort: { padding: 8 },
@@ -151,6 +159,7 @@ const styles = StyleSheet.create({
   },
   headerShort: { marginBottom: 0, flex: 1, justifyContent: 'flex-start' },
   statText: {
+    fontVariant: ['tabular-nums'],
     fontSize: 24,
     fontWeight: FONT_WEIGHT_BOLD,
     fontFamily: MARU_GOTHIC_FONT,

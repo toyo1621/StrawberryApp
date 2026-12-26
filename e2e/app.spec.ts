@@ -66,6 +66,30 @@ test('an unavailable leaderboard is not presented as an empty public ranking', a
   await expect(page.getByText('表示できるランキングがありません。')).toHaveCount(0);
 });
 
+test('long names wrap without covering the score or moderation button in dark mode', async ({ page }) => {
+  const playerName = 'ランキング表示名テスト中';
+  await page.addInitScript((playerName) => {
+    localStorage.setItem('app_settings', JSON.stringify({ darkMode: true, hapticsEnabled: false, onlineRankingsEnabled: true }));
+    localStorage.setItem('public_v3_strawberry_game_rankings', JSON.stringify([{
+      id: 'cached-all-time', playerName, score: 123, gameType: 'strawberry_rush',
+      createdAt: new Date().toISOString(), publicRank: 19,
+    }]));
+  }, playerName);
+  await page.goto('/');
+  const row = page.getByRole('group', { name: `19位、${playerName}、123個` });
+  const name = row.getByText(playerName, { exact: true });
+  await expect(name).toBeVisible();
+  const action = page.getByRole('button', { name: `${playerName}の通報・ブロック` });
+  await action.scrollIntoViewIfNeeded();
+  const score = row.getByText('123 個');
+  const [a, b, c] = await Promise.all([name.boundingBox(), score.boundingBox(), action.boundingBox()]);
+  expect(await name.evaluate((node) => node.scrollWidth <= node.clientWidth + 1 && node.scrollHeight <= node.clientHeight + 1)).toBe(true);
+  expect(a!.x + a!.width <= b!.x || a!.y + a!.height <= b!.y).toBe(true);
+  expect(b!.x + b!.width).toBeLessThanOrEqual(c!.x + 1);
+  expect(Math.min(c!.width, c!.height)).toBeGreaterThanOrEqual(44);
+  await expectNoAccessibilityViolations(page);
+});
+
 test('an offline period leaderboard never reuses an all-time rank', async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem('public_v3_strawberry_game_rankings', JSON.stringify([{
@@ -120,6 +144,10 @@ test('the primary game action appears before secondary actions and the leaderboa
       scrollY: window.scrollY,
       startBottom: startBox?.bottom ?? Number.POSITIVE_INFINITY,
       startTop: startBox?.top ?? Number.POSITIVE_INFINITY,
+      startRight: startBox?.right ?? Number.POSITIVE_INFINITY,
+      rankingLeft: rankingBox?.left ?? Number.NEGATIVE_INFINITY,
+      startBeforeRanking: Boolean(start && ranking && start.compareDocumentPosition(ranking) & Node.DOCUMENT_POSITION_FOLLOWING),
+      stageWidth: document.querySelector('[data-testid="game-viewport"]')?.getBoundingClientRect().width ?? 0,
       rankingTop: rankingBox?.top ?? Number.NEGATIVE_INFINITY,
       rulesTop: rulesBox?.top ?? Number.NEGATIVE_INFINITY,
       viewportHeight: window.innerHeight,
@@ -127,10 +155,34 @@ test('the primary game action appears before secondary actions and the leaderboa
   });
 
   expect(layout.scrollY).toBe(0);
-  expect(layout.startTop).toBeLessThan(layout.rankingTop);
+  expect(layout.startBeforeRanking).toBe(true);
+  if (layout.stageWidth >= 760) {
+    expect(layout.startRight).toBeLessThan(layout.rankingLeft);
+    await expect(leaderboard).toBeInViewport();
+  } else {
+    expect(layout.startBottom).toBeLessThan(layout.rankingTop);
+  }
   expect(layout.startTop).toBeLessThan(layout.rulesTop);
   expect(layout.startBottom).toBeLessThanOrEqual(layout.viewportHeight);
   await expect(rulesButton).toBeVisible();
+});
+
+test('name length follows normalized code points and Enter during composition never submits', async ({ page }) => {
+  await page.goto('/');
+  const name = page.getByRole('textbox', { name: 'プレイヤー名' });
+  await name.fill('  は\u3099なな🍓  ');
+  await expect(page.getByText('4 / 12文字', { exact: true })).toBeVisible();
+  await name.dispatchEvent('keydown', { key: 'Enter', code: 'Enter', isComposing: true, bubbles: true });
+  await expect(name).toBeFocused();
+  await name.fill('あ'.repeat(13));
+  await name.press('Enter');
+  await expect(name).toHaveAccessibleDescription(/プレイヤー名は12文字までです。$/);
+  await expect(name).toBeFocused();
+  await expect(name).toHaveCSS('outline-width', '2px');
+  await name.fill('あ'.repeat(12));
+  await expect(name).toHaveAttribute('aria-invalid', 'false');
+  await name.press('Enter');
+  await expect(page.getByRole('region', { name: 'いちごモードのプレイ画面' })).toBeFocused();
 });
 
 test('the player-name privacy explanation follows ranking settings across tabs', async ({ page, context }, testInfo) => {
@@ -142,7 +194,8 @@ test('the player-name privacy explanation follows ranking settings across tabs',
   await expect(name).toHaveAccessibleDescription('ランキング参加時に名前が公開されます。');
   await page.getByRole('button', { name: 'いちごモードでゲームを開始' }).click();
   await expect(name).toHaveAttribute('aria-invalid', 'true');
-  await expect(name).toHaveAccessibleDescription('プレイヤー名を入力してください。');
+  await expect(name).toBeFocused();
+  await expect(name).toHaveAccessibleDescription('ランキング参加時に名前が公開されます。 プレイヤー名を入力してください。');
   await name.fill('名前');
   await expect(name).toHaveAttribute('aria-invalid', 'false');
   await expect(name).toHaveAccessibleDescription('ランキング参加時に名前が公開されます。');
@@ -175,6 +228,7 @@ test('my page explains name publication and associates validation errors with th
   await expect(name).toHaveAccessibleDescription(caption);
   await name.fill('');
   await page.getByRole('button', { name: 'プレイヤー名を保存' }).click();
+  await expect(name).toBeFocused();
   await expect(name).toHaveAttribute('aria-invalid', 'true');
   await expect(name).toHaveAccessibleDescription(`${caption} プレイヤー名を入力してください。`);
   await name.fill('新しい名前');
@@ -410,6 +464,27 @@ test('suspended time counts once when a game returns to the foreground', async (
   await resume(40_000, 10_000);
   await expect(page.getByRole('heading', { name: 'ゲーム終了' })).toBeVisible();
   await expect(page.getByLabel('今回のスコアは0問です')).toBeVisible();
+});
+
+test('low-time notice and fever clear after a bonus without replacing the current question', async ({ page }) => {
+  await page.clock.install();
+  await page.addInitScript(() => {Math.random = () => 0;});
+  await page.goto('/');
+  await page.getByLabel('プレイヤー名').fill('ボーナス確認');
+  await page.getByRole('button', { name: 'いちごモードでゲームを開始' }).click();
+  const cake = page.getByRole('button', { name: /^選択肢1、ホールケーキ/ });
+  await expect(cake).toBeEnabled();
+  await cake.focus();
+  const warning = page.getByText('残り10秒以下');
+  await expect(warning).toHaveCount(0);
+  await page.clock.fastForward(21_000);
+  await expect(warning).toHaveAttribute('aria-live', 'polite');
+  await expect(page.getByText(/特別アイテム出現率/)).toBeVisible();
+  await expect(cake).toBeFocused();
+  await cake.press('Enter');
+  await expect(page.getByText('スコア: 5')).toBeVisible();
+  await expect(warning).toHaveCount(0);
+  await expect(page.getByText(/特別アイテム出現率/)).toHaveCount(0);
 });
 
 test('a stale answer cannot extend an expired game while the interval is delayed', async ({ page }) => {

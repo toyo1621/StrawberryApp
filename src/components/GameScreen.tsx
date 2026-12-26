@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useSyncExternalStore } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { DISTRACTOR_EMOJIS, CHOICE_COUNT, MEMORY_GAME_CHANCE } from '../constants';
@@ -36,7 +36,6 @@ const GameScreen: React.FC<GameScreenProps> = ({ onGameOver, onMemoryGame, onTim
   const [showAttackMessage, setShowAttackMessage] = useState(false);
   const attackMessageTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const distractorHistoryRef = useRef<string[]>([]);
-  const timeLeftRef = useRef(RULES.initialTimeTicks);
 
   const handleTimeExpired = useCallback((endedAt: number) => {
     const finalScore = scoreRef.current;
@@ -47,7 +46,7 @@ const GameScreen: React.FC<GameScreenProps> = ({ onGameOver, onMemoryGame, onTim
     }
     onGameOver(finalScore, endedAt);
   }, [onGameOver, onMemoryGame, scoreRef]);
-  const { adjustTime, isPlaying, gameEnded, gameEndedRef, timeLeft } = useGameTimer({
+  const { adjustTime, isPlaying, gameEnded, gameEndedRef, timer } = useGameTimer({
     initialTicks: RULES.initialTimeTicks,
     maximumDurationTicks: RULES.maxSessionTicks,
     onExpire: handleTimeExpired,
@@ -55,10 +54,8 @@ const GameScreen: React.FC<GameScreenProps> = ({ onGameOver, onMemoryGame, onTim
   });
   const { canAnswer, tryAnswer, afterFeedback } = useAnswerCooldown(isPlaying, gameEnded, Boolean(feedback));
 
-  useEffect(() => {
-    timeLeftRef.current = timeLeft;
-  }, [timeLeft]);
-  
+  const isFeverMode = useSyncExternalStore(timer.subscribe, () => timer.read() <= RULES.fever.thresholdTicks);
+
   // 応援の言葉リスト（通常時）
   const encouragementMessages = [
     'いいねー',
@@ -99,8 +96,7 @@ const GameScreen: React.FC<GameScreenProps> = ({ onGameOver, onMemoryGame, onTim
     setEncouragementMessage(''); // 応援メッセージをリセット
     
     // フィーバーモード判定（残り10秒 = 100 * 0.1秒）
-    const isFeverMode = timeLeftRef.current <= RULES.fever.thresholdTicks;
-    const feverMultiplier = isFeverMode ? RULES.fever.specialChanceMultiplier : 1;
+    const feverMultiplier = timer.read() <= RULES.fever.thresholdTicks ? RULES.fever.specialChanceMultiplier : 1;
     
     // Check if this should be a whole cake (highest priority)
     const shouldBeWholeCake = Math.random() < (RULES.wholeCake.chance * feverMultiplier);
@@ -135,7 +131,7 @@ const GameScreen: React.FC<GameScreenProps> = ({ onGameOver, onMemoryGame, onTim
     
     setStrawberryIndex(newStrawberryIndex);
     setItems(newItems);
-  }, [gameEndedRef]);
+  }, [gameEndedRef, timer]);
 
   useEffect(() => {
     generateNewItems();
@@ -175,7 +171,6 @@ const GameScreen: React.FC<GameScreenProps> = ({ onGameOver, onMemoryGame, onTim
       
       setFeedback({ index, type: 'correct' });
       // 応援メッセージをランダムに選択（フィーバーモード時は「ラストスパート」を含む）
-      const isFeverMode = timeLeft <= RULES.fever.thresholdTicks;
       const messages = isFeverMode ? feverEncouragementMessages : encouragementMessages;
       const randomMessage = messages[Math.floor(Math.random() * messages.length)];
       setEncouragementMessage(randomMessage);
@@ -216,19 +211,16 @@ const GameScreen: React.FC<GameScreenProps> = ({ onGameOver, onMemoryGame, onTim
     afterFeedback(generateNewItems);
   };
 
-  const isFeverMode = timeLeft <= RULES.fever.thresholdTicks;
   const layout = useShortGameViewport() ? compactLayout : regularLayout;
 
   return (
     <GameFrame
       mode={GameMode.STRAWBERRY}
       score={score}
-      timeLeft={timeLeft}
-      initialTimeTicks={RULES.initialTimeTicks}
-      dangerThresholdTicks={RULES.dangerThresholdTicks}
+      timer={timer}
       darkMode={darkMode}
       onBackToHome={onBackToHome}
-      specialBarColor={isFeverMode ? '#facc15' : undefined}
+      fever={isFeverMode}
     >
       <View style={[styles.gameArea, layout.gameArea]}>
         {isWholeCake ? (

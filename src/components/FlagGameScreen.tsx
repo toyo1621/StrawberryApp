@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
 import * as Haptics from 'expo-haptics';
-import { COUNTRIES } from '../constants';
+import { COUNTRIES } from '../data/countries';
 import { Country, GameMode } from '../types';
 import { MARU_GOTHIC_FONT, FONT_WEIGHT_BOLD } from '../constants/fonts';
 import { countryCodeToFlagEmoji, shuffle } from '../domain/game';
@@ -32,7 +32,7 @@ const FlagGameScreen: React.FC<FlagGameScreenProps> = ({ onGameOver, onTimerStar
   const [encouragementMessage, setEncouragementMessage] = useState<string>('');
 
   const handleTimeExpired = useCallback((endedAt: number) => onGameOver(scoreRef.current, endedAt), [onGameOver, scoreRef]);
-  const { adjustTime, isPlaying, gameEnded, gameEndedRef, timeLeft } = useGameTimer({
+  const { adjustTime, isPlaying, gameEnded, gameEndedRef, timer } = useGameTimer({
     initialTicks: RULES.initialTimeTicks,
     maximumDurationTicks: RULES.maxSessionTicks,
     onExpire: handleTimeExpired,
@@ -108,9 +108,7 @@ const FlagGameScreen: React.FC<FlagGameScreenProps> = ({ onGameOver, onTimerStar
     <GameFrame
       mode={GameMode.FLAG}
       score={score}
-      timeLeft={timeLeft}
-      initialTimeTicks={RULES.initialTimeTicks}
-      dangerThresholdTicks={RULES.dangerThresholdTicks}
+      timer={timer}
       darkMode={darkMode}
       onBackToHome={onBackToHome}
     >

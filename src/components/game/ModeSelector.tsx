@@ -15,11 +15,12 @@ type ModeSelectorProps = {
 
 const ModeSelector: React.FC<ModeSelectorProps> = ({ value, onChange, darkMode = false, disabled = false }) => {
   const theme = getTheme(darkMode);
-  const { width, height } = useGameViewport();
-  const compact = width < 480 && (height > 430 || width < 360);
+  const { width } = useGameViewport();
+  const compact = width < 320;
 
   return (
     <View
+      role="group"
       accessibilityLabel="ゲームモード"
       style={styles.content}
     >
@@ -45,7 +46,7 @@ const ModeSelector: React.FC<ModeSelectorProps> = ({ value, onChange, darkMode =
               },
             ]}
           >
-            <Text accessible={false} style={styles.emoji}>{config.emoji}</Text>
+            <Text accessible={false} aria-hidden style={styles.emoji}>{config.emoji}</Text>
             <Text style={[styles.label, { color: selected ? '#ffffff' : theme.text }]}>
               {config.shortLabel}
             </Text>
@@ -68,7 +69,7 @@ const styles = StyleSheet.create({
     minHeight: 64,
     borderWidth: 1,
     borderRadius: 8,
-    paddingHorizontal: 8,
+    paddingHorizontal: 4,
     alignItems: 'center',
     justifyContent: 'center',
   },

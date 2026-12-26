@@ -61,7 +61,7 @@ npm run test:e2e         # Chromium/Firefox/WebKit、Pixel 7、320px、axe、操
 npm run build:native-bundles # iOS/AndroidのMetro本番バンドル
 npm run check:native-build   # Hermes 2.5 MiB、各export 16 MiB、415島の予算
 npm run build:web
-npm run check:web-build  # JS 660 KiB/raw・175 KiB/gzip、島SVG 12 MiB、全体14 MiBの予算
+npm run check:web-build  # 起動JS合計520 KiB、単体JS 660 KiB/raw・175 KiB/gzip、島SVG 12 MiB、全体14 MiBの予算
 ```
 
 Pull Requestの `Quality` とCodeQL workflow、Pages公開ゲートが検査を実行します。循環依存・層境界・主要ファイル行数、生成済みランキング契約、機械可読プライバシー宣言、40並列cache miss、32並列の実Worker/D1読込も自動検査します。GitHub Actionsの外形監視とCloudflare Cronの心拍監視はともに15分間隔で動作し、Web、ファビコン、全4ランキング、CORS、D1、cache hit、登録・非公開履歴・削除、本番Git SHAを確認します。失敗時はGitHub Issue、Worker構造化ログ、設定済みの外部Webhookへ通知します。
@@ -72,7 +72,7 @@ Pull Requestの `Quality` とCodeQL workflow、Pages公開ゲートが検査を�
 src/
   assets/islands/   415件の有人離島SVG
   components/       画面と共通UI
-  data/islands.ts   有人離島名・都道府県・自治体・地域の一覧
+  data/             有人離島・国旗・色のモード別データ
   domain/           純粋なゲーム・ランキングロジック
   hooks/            起動・復帰・定期同期、ナビゲーション、演出のライフサイクル
   services/         API、端末保存、キャッシュ、排他制御付き送信キュー
