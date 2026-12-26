@@ -2,6 +2,8 @@ import type { Env } from './types';
 import { RANKINGS_API_VERSION } from './generated/rankingContract';
 
 const MAX_REQUEST_BODY_BYTES = 2_048;
+const MAX_DRAIN_BODY_BYTES = 65_536;
+const REQUEST_BODY_TIMEOUT_MS = 15_000;
 const DEFAULT_ALLOWED_ORIGINS = [
   'https://toyo1621.github.io',
   'http://localhost:3000',
@@ -23,6 +25,7 @@ export class HttpError extends Error {
   constructor(
     public status: number,
     message: string,
+    public code?: string,
   ) {
     super(message);
   }
@@ -36,7 +39,7 @@ const getConfiguredOrigins = (env?: Env): string[] => {
   return configured?.length ? configured : DEFAULT_ALLOWED_ORIGINS;
 };
 
-export const getAllowedOrigin = (origin?: string, env?: Env): string => {
+const getAllowedOrigin = (origin?: string, env?: Env): string => {
   if (!origin) {
     return '*';
   }
@@ -55,7 +58,7 @@ export const setCorsHeaders = (headers: Headers, origin?: string, env?: Env): vo
   headers.set('access-control-allow-headers', 'authorization,content-type');
   headers.set(
     'access-control-expose-headers',
-    'x-api-version,x-d1-primary,x-d1-region,x-rankings-cache,x-release-id,x-request-id',
+    'retry-after,x-api-version,x-d1-primary,x-d1-region,x-rankings-cache,x-release-id,x-request-id',
   );
   headers.set('access-control-max-age', '86400');
   headers.append('vary', 'Origin');
@@ -92,6 +95,16 @@ export const requireAllowedBrowserOrigin = (origin: string | undefined, env: Env
   }
 };
 
+export const runAfterResponse = async (
+  context: ExecutionContext | undefined,
+  operation: Promise<void>,
+  failureMessage: string,
+): Promise<void> => {
+  const guarded = operation.catch(() => {console.warn(failureMessage);});
+  if (context) {context.waitUntil(guarded); return;}
+  await guarded;
+};
+
 export const readJsonBody = async (
   request: Request,
 ): Promise<Record<string, unknown> | null> => {
@@ -105,10 +118,44 @@ export const readJsonBody = async (
     throw new HttpError(413, 'Request body is too large.');
   }
 
-  const text = await request.text();
-  if (new TextEncoder().encode(text).byteLength > MAX_REQUEST_BODY_BYTES) {
-    throw new HttpError(413, 'Request body is too large.');
+  const reader = request.body?.getReader();
+  const decoder = new TextDecoder();
+  const chunks: string[] = [];
+  let bytesRead = 0;
+  let oversized = false;
+  if (reader) {
+    const cancel = () => {void reader.cancel().catch(() => undefined);};
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const read = async () => {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) {break;}
+        bytesRead += value.byteLength;
+        if (bytesRead > MAX_DRAIN_BODY_BYTES) {
+          throw new HttpError(413, 'Request body is too large.');
+        }
+        if (oversized) {continue;}
+        if (bytesRead > MAX_REQUEST_BODY_BYTES) {oversized = true; continue;}
+        chunks.push(decoder.decode(value, { stream: true }));
+      }
+    };
+    try {
+      await Promise.race([read(), new Promise<never>((_, reject) => {
+        timeout = setTimeout(() => reject(oversized
+          ? new HttpError(413, 'Request body is too large.')
+          : new HttpError(408, 'Request body timed out.')), REQUEST_BODY_TIMEOUT_MS);
+      })]);
+      if (!oversized) {chunks.push(decoder.decode());}
+    } catch (error) {
+      cancel();
+      throw error;
+    } finally {
+      if (timeout !== undefined) {clearTimeout(timeout);}
+      reader.releaseLock();
+    }
   }
+  if (oversized) {throw new HttpError(413, 'Request body is too large.');}
+  const text = chunks.join('');
 
   try {
     const value = JSON.parse(text) as unknown;

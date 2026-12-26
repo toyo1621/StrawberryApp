@@ -29,14 +29,37 @@ test('creates and reuses a version 4 player identity', async () => {
   assert.equal(await service.getPlayerToken(), created);
 });
 
-test('replaces malformed stored identities and clears the replacement', async () => {
+test('concurrent identity requests agree with the token persisted for later deletion', async () => {
   const service = await servicePromise;
-  values.set('player_private_token_v1', 'not-a-token');
-
-  assert.equal(await service.getStoredPlayerToken(), null);
-  const replacement = await service.getPlayerToken();
-  assert.notEqual(replacement, 'not-a-token');
-
-  await service.clearPlayerIdentity();
-  assert.equal(await service.getStoredPlayerToken(), null);
+  const requested = await Promise.all(Array.from({ length: 4 }, () => service.getPlayerToken()));
+  assert.equal(new Set(requested).size, 1);
+  assert.equal(await service.getStoredPlayerToken(), requested[0]);
 });
+
+for (const invalid of ['not-a-token', '']) {
+test('preserves a malformed stored identity instead of replacing it', async () => {
+  const service = await servicePromise;
+  values.set('player_private_token_v1', invalid);
+
+  await assert.rejects(service.getStoredPlayerToken(), service.InvalidPlayerIdentityError);
+  await assert.rejects(service.getPlayerToken(), service.InvalidPlayerIdentityError);
+  assert.equal(values.get('player_private_token_v1'), invalid);
+});
+}
+
+for (const key of ['strawberry_player_blocks_v1', 'strawberry_pending_scores_v1']) {
+  for (const stored of ['[{"old":true}]', 'broken-json']) {
+    test(`preserves ${key} and does not create an unrelated identity`, async () => {
+      const service = await servicePromise;
+      values.set(key, stored);
+      await assert.rejects(service.getPlayerToken(), service.InvalidPlayerIdentityError);
+      assert.equal(values.has('player_private_token_v1'), false);
+      assert.equal(values.get(key), stored);
+    });
+  }
+  test(`an empty ${key} does not prevent creating an identity`, async () => {
+    const service = await servicePromise;
+    values.set(key, '[]');
+    assert.match(await service.getPlayerToken(), /^[0-9a-f-]{36}$/i);
+  });
+}

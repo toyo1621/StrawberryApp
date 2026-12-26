@@ -1,10 +1,11 @@
 import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { isReleaseMetadata } from './operational-contracts.mjs';
+import { getStartupScriptUrls, hasFaviconHeader, isReleaseMetadata } from './operational-contracts.mjs';
 
 const buildDir = path.resolve('web-build');
 const islandSourceDir = path.resolve('src/assets/islands');
+const islandBuildDir = path.join(buildDir, 'assets/src/assets/islands');
 const MAX_JS_BYTES = 660 * 1024;
 const MAX_GZIP_JS_BYTES = 175 * 1024;
 const MAX_TOTAL_BYTES = 14 * 1024 * 1024;
@@ -72,6 +73,20 @@ if (islandAssetNames.join('\n') !== expectedIslandAssetNames.join('\n')) {
 const islandAssetSizes = await Promise.all(
   islandAssetNames.map(async (file) => ({ file, size: (await stat(path.join(islandSourceDir, file))).size })),
 );
+const builtIslands = new Map();
+for (const { file } of builtSvgFiles) {
+  const match = /^(island-\d{3})\.[0-9a-f]{32}\.svg$/.exec(path.basename(file));
+  if (path.dirname(file) !== islandBuildDir || !match || builtIslands.has(`${match[1]}.svg`)) {
+    throw new Error('The web build has an unexpected or duplicate island SVG.');
+  }
+  builtIslands.set(`${match[1]}.svg`, file);
+}
+await Promise.all(islandAssetNames.map(async (name) => {
+  const built = builtIslands.get(name);
+  if (!built || !(await readFile(built)).equals(await readFile(path.join(islandSourceDir, name)))) {
+    throw new Error(`The web build is missing or has changed island SVG: ${name}.`);
+  }
+}));
 const islandAssetBytes = islandAssetSizes.reduce((total, { size }) => total + size, 0);
 const largestIslandAsset = islandAssetSizes.reduce(
   (largest, current) => current.size > largest.size ? current : largest,
@@ -99,6 +114,17 @@ if (textAssets.some((text) => text.includes('cdn.jsdelivr.net/npm/flag-icons')))
 }
 if (!indexHtml.includes('<html lang="ja">') || !indexHtml.includes(PRODUCTION_BASE_PATH)) {
   throw new Error('The production language or GitHub Pages base path is missing.');
+}
+const startupScripts = getStartupScriptUrls(indexHtml, `https://build.invalid${PRODUCTION_BASE_PATH}`);
+const nonemptyJsFiles = new Set(jsFiles.filter(({ size }) => size > 0).map(({ file }) => file));
+if (startupScripts.length === 0 || startupScripts.some(({ pathname }) => (
+  !nonemptyJsFiles.has(path.resolve(buildDir, pathname.slice(PRODUCTION_BASE_PATH.length)))
+))) {
+  throw new Error('The web build is missing a startup script referenced by index.html.');
+}
+const favicon = await readFile(path.join(buildDir, 'favicon.ico')).catch(() => null);
+if (!favicon || !hasFaviconHeader(favicon)) {
+  throw new Error('The web build favicon is missing or is not an ICO file.');
 }
 if (!expectedApiUrl || !textAssets.some((text) => text.includes(expectedApiUrl))) {
   throw new Error('The production rankings API URL is missing from the web build.');

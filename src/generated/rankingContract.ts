@@ -4,6 +4,13 @@ export const RANKINGS_API_VERSION = 5 as const;
 export const GAME_SESSION_TTL_MS = 900000 as const;
 export const PENDING_SYNC_INTERVAL_MS = 30000 as const;
 
+export const SCORE_REJECTION_CODES = {
+  SESSION_NOT_FOUND: 'GAME_SESSION_NOT_FOUND',
+  SESSION_EXPIRED: 'GAME_SESSION_EXPIRED',
+  SESSION_USED: 'GAME_SESSION_USED',
+  SUBMISSION_CONFLICT: 'SUBMISSION_ID_CONFLICT',
+} as const;
+
 export const API_GAME_TYPES = [
   'strawberry_rush',
   'island_rush',

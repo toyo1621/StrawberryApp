@@ -4,6 +4,7 @@ import worker, { Env } from './index.js';
 import { cleanupRateLimitBuckets, sha256Hex } from './identity.js';
 import { getPeriodStart } from './leaderboards.js';
 import { cleanupExpiredGameSessions } from './scoreSubmissions.js';
+import { readJsonBody, runAfterResponse } from './http.js';
 import { RANKINGS_API_VERSION } from './generated/rankingContract.js';
 
 type RankingRecord = {
@@ -133,6 +134,9 @@ class FakeStatement {
   }
 
   async all<T>() {
+    if (this.sql.includes('SELECT id FROM rankings WHERE id IN')) {
+      return { results: this.db.rankings.filter((entry) => this.params.includes(entry.id)).map((entry) => ({ id: entry.id })) as T[], meta: {} };
+    }
     if (this.sql.includes('FROM rankings') && this.sql.includes('owner_hash = ?')) {
       const [gameType, ownerHash, limit] = this.params as [string, string, number];
       const results = this.db.rankings
@@ -305,9 +309,10 @@ class FakeStatement {
     }
 
     if (this.sql.includes('DELETE FROM game_sessions')) {
-      const [cutoff] = this.params as [string];
+      const [value] = this.params as [string];
       const previousLength = this.db.gameSessions.length;
-      this.db.gameSessions = this.db.gameSessions.filter((session) => session.expiresAt >= cutoff);
+      this.db.gameSessions = this.db.gameSessions.filter((session) => this.sql.includes('owner_hash')
+        ? session.ownerHash !== value : session.expiresAt >= value);
       changes = previousLength - this.db.gameSessions.length;
     }
 
@@ -418,6 +423,52 @@ const createEnv = (overrides: Partial<Env> = {}): Env => ({
   ALLOWED_ORIGINS: 'https://toyo1621.github.io',
   RATE_LIMIT_SALT: 'test-rate-limit-salt-2026',
   ...overrides,
+});
+
+test('unexpected request and background failures do not log sensitive error text', async () => {
+  const secret = 'private-name-and-token';
+  const env = createEnv();
+  env.DB.prepare = () => {throw new Error(secret);};
+  const errors: string[] = [];
+  const warnings: string[] = [];
+  const originalError = console.error;
+  const originalWarn = console.warn;
+  console.error = (...args: unknown[]) => {errors.push(args.map(String).join(' '));};
+  console.warn = (...args: unknown[]) => {warnings.push(args.map(String).join(' '));};
+  try {
+    const response = await worker.fetch(new Request('https://api.test/health', { headers: { 'cf-ray': 'request-1' } }), env);
+    assert.equal(response.status, 500);
+    assert.equal((await response.text()).includes(secret), false);
+    await runAfterResponse(undefined, Promise.reject(new Error(secret)), 'Cache invalidation failed.');
+    assert.ok(errors.some((entry) => entry.includes('request_failed') && entry.includes('request-1')));
+    assert.ok(warnings.some((entry) => entry.includes('Cache invalidation failed.')));
+    assert.equal([...errors, ...warnings].some((entry) => entry.includes(secret)), false);
+  } finally {console.error = originalError; console.warn = originalWarn;}
+});
+
+test('scheduled cleanup failures do not expose internal error text', async () => {
+  const secret = 'private-database-detail';
+  const env = createEnv();
+  env.DB.prepare = () => {throw new Error(secret);};
+  await assert.rejects(worker.scheduled({}, env), (error: unknown) => (
+    error instanceof Error && error.message.includes('D1') && !error.message.includes(secret)
+  ));
+});
+
+test('leaderboard cache failures do not log sensitive error text', async () => {
+  const secret = 'private-cache-detail';
+  const cache = new FakeCache();
+  cache.match = async () => {throw new Error(secret);};
+  const restoreCache = installFakeCache(cache);
+  const originalWarn = console.warn;
+  const warnings: string[] = [];
+  console.warn = (...args: unknown[]) => {warnings.push(args.map(String).join(' '));};
+  try {
+    const response = await worker.fetch(new Request('https://api.test/rankings?gameType=strawberry_rush'), createEnv());
+    assert.equal(response.status, 200);
+    assert.ok(warnings.some((entry) => entry.includes('Failed to read a leaderboard snapshot.')));
+    assert.equal(warnings.some((entry) => entry.includes(secret)), false);
+  } finally {console.warn = originalWarn; restoreCache();}
 });
 
 let submissionSequence = 0;
@@ -552,8 +603,7 @@ test('saves plausible score submissions', async () => {
   assert.equal(body.playerName, 'ぱん');
   assert.equal(body.islandRegion, 'all');
   assert.equal(db.rankings.length, 1);
-  assert.equal(db.submissionBuckets.length, 1);
-  assert.equal(db.submissionBuckets[0].submissionCount, 1);
+  assert.deepEqual(db.submissionBuckets.map((bucket) => bucket.submissionCount).sort(), [1, 1]);
 });
 
 test('requires a server-issued session and rejects impossible elapsed time', async () => {
@@ -566,6 +616,7 @@ test('requires a server-issued session and rejects impossible elapsed time', asy
     durationMs: 30_000,
   }), env);
   assert.equal(missingSession.status, 400);
+  assert.equal((await missingSession.json() as { code: string }).code, 'GAME_SESSION_NOT_FOUND');
 
   const gameSessionId = await startGameSession(env, 'strawberry_rush');
   const forgedDuration = await worker.fetch(scoreRequest({
@@ -606,7 +657,37 @@ test('a verified game session can be consumed only once', async () => {
 
   assert.equal(first.status, 201);
   assert.equal(second.status, 409);
+  assert.equal((await second.json() as { code: string }).code, 'GAME_SESSION_USED');
   assert.equal(db.rankings.length, 1);
+});
+
+test('expired game sessions return a stable rejection code', async () => {
+  const env = createEnv();
+  const db = env.DB as unknown as FakeD1Database;
+  const gameSessionId = await startGameSession(env, 'strawberry_rush');
+  const session = db.gameSessions.find((entry) => entry.id === gameSessionId);
+  if (!session) {throw new Error('Game session missing');}
+  session.startedAt = new Date(Date.now() - 120_000).toISOString();
+  session.expiresAt = new Date(Date.now() - 60_000).toISOString();
+  const response = await worker.fetch(scoreRequest({ gameSessionId, playerName: '期限切れ', score: 1,
+    gameType: 'strawberry_rush', durationMs: 30_000 }), env);
+  assert.equal(response.status, 409);
+  assert.equal((await response.json() as { code: string }).code, 'GAME_SESSION_EXPIRED');
+});
+
+test('conflicting submission IDs return a stable rejection code', async () => {
+  const env = createEnv();
+  const db = env.DB as unknown as FakeD1Database;
+  const gameSessionId = await startGameSession(env, 'strawberry_rush');
+  const session = db.gameSessions.find((entry) => entry.id === gameSessionId);
+  if (!session) {throw new Error('Game session missing');}
+  session.startedAt = new Date(Date.now() - 30_000).toISOString();
+  const score = { submissionId: 'score_conflict_test_00001', gameSessionId, playerName: '前の記録', score: 1,
+    gameType: 'strawberry_rush', durationMs: 30_000 };
+  assert.equal((await worker.fetch(scoreRequest(score), env)).status, 201);
+  const response = await worker.fetch(scoreRequest({ ...score, playerName: '異なる記録' }), env);
+  assert.equal(response.status, 409);
+  assert.equal((await response.json() as { code: string }).code, 'SUBMISSION_ID_CONFLICT');
 });
 
 test('keeps nationwide and regional island rankings separate', async () => {
@@ -772,7 +853,7 @@ test('coalesces concurrent leaderboard cache misses and reads through a replica 
   }
 });
 
-test('authenticated leaderboard reads personalize cached data and fresh primary reads', async () => {
+test('authenticated leaderboard reads bypass the shared cache and preserve fresh personalized results', async () => {
   const cache = new FakeCache();
   const restoreCache = installFakeCache(cache);
   try {
@@ -796,8 +877,8 @@ test('authenticated leaderboard reads personalize cached data and fresh primary 
     }), env);
     const cachedBody = await cachedResponse.json() as (RankingRecord & { isCurrentPlayer?: boolean })[];
 
-    assert.equal(cachedResponse.headers.get('x-rankings-cache'), 'hit');
-    assert.deepEqual(cachedBody, []);
+    assert.equal(cachedResponse.headers.get('x-rankings-cache'), 'bypass');
+    assert.equal(cachedBody[0].isCurrentPlayer, true);
 
     const response = await worker.fetch(new Request(requestUrl, {
       headers: {
@@ -821,9 +902,10 @@ test('authenticated leaderboard reads personalize cached data and fresh primary 
       ['just-created-entry', undefined],
     ]);
 
-    assert.equal(db.rankingQueryCount, 3);
+    assert.equal(db.rankingQueryCount, 4);
     assert.deepEqual(db.sessionConstraints, [
       'first-unconstrained',
+      'first-primary',
       'first-primary',
       'first-primary',
       'first-primary',
@@ -859,7 +941,7 @@ test('keeps cached rankings available when optional personalization fails', asyn
     }), env);
     const cachedBody = await cachedResponse.json() as { isCurrentPlayer?: boolean }[];
     assert.equal(cachedResponse.status, 200);
-    assert.equal(cachedResponse.headers.get('x-rankings-cache'), 'hit');
+    assert.equal(cachedResponse.headers.get('x-rankings-cache'), 'bypass');
     assert.equal(cachedBody[0].isCurrentPlayer, undefined);
 
     const freshResponse = await worker.fetch(new Request(requestUrl, {
@@ -988,8 +1070,24 @@ test('treats a retried submission as idempotent', async () => {
   assert.equal(first.status, 201);
   assert.equal(second.status, 200);
   assert.equal(db.rankings.length, 1);
-  assert.equal(db.submissionBuckets.length, 1);
-  assert.equal(db.submissionBuckets[0].submissionCount, 1);
+  assert.deepEqual(db.submissionBuckets.map((bucket) => bucket.submissionCount).sort(), [1, 2]);
+});
+
+test('confirms a previously accepted score even after its game session is removed', async () => {
+  const env = createEnv();
+  const db = env.DB as unknown as FakeD1Database;
+  const gameSessionId = await startGameSession(env, 'strawberry_rush');
+  const session = db.gameSessions.find((entry) => entry.id === gameSessionId);
+  if (!session) {throw new Error('Game session missing');}
+  session.startedAt = new Date(Date.now() - 30_000).toISOString();
+  const body = { submissionId: 'retry_after_session_cleanup', gameSessionId,
+    playerName: '再確認', score: 1, gameType: 'strawberry_rush', durationMs: 30_000 };
+  assert.equal((await worker.fetch(scoreRequest(body), env)).status, 201);
+  session.expiresAt = '2000-01-01T00:00:00.000Z';
+  await cleanupExpiredGameSessions(env);
+  assert.equal(db.gameSessions.some((entry) => entry.id === gameSessionId), false);
+  assert.equal((await worker.fetch(scoreRequest(body), env)).status, 200);
+  assert.equal(db.rankings.filter((entry) => entry.id === body.submissionId).length, 1);
 });
 
 test('treats simultaneous retries for one session as one idempotent submission', async () => {
@@ -1034,6 +1132,92 @@ test('rejects non-JSON and oversized score requests', async () => {
 
   assert.equal((await worker.fetch(nonJson, env)).status, 415);
   assert.equal((await worker.fetch(oversized, env)).status, 413);
+});
+
+test('rejects oversized streamed JSON after reading the remainder without buffering it', async () => {
+  let pulls = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      pulls += 1;
+      if (pulls > 16) {controller.close(); return;}
+      controller.enqueue(new Uint8Array(1_024).fill(0x61));
+    },
+  });
+  const request = new Request('https://api.test/scores', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body, duplex: 'half',
+  } as RequestInit & { duplex: 'half' });
+  await assert.rejects(readJsonBody(request), (error: unknown) => (
+    error instanceof Error && 'status' in error && error.status === 413
+  ));
+  assert.equal(pulls, 17);
+});
+
+test('stops draining an oversized stream after a bounded amount of data', async () => {
+  let pulls = 0;
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {pulls += 1; controller.enqueue(new Uint8Array(1_024));},
+    cancel() {cancelled = true;},
+  });
+  const request = new Request('https://api.test/scores', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body, duplex: 'half',
+  } as RequestInit & { duplex: 'half' });
+  await assert.rejects(readJsonBody(request), (error: unknown) => (
+    error instanceof Error && 'status' in error && error.status === 413
+  ));
+  assert.ok(pulls <= 66);
+  assert.equal(cancelled, true);
+});
+
+for (const [size, status] of [[1, 408], [2_049, 413]] as const) {
+  test(`stalled ${size}-byte request is cancelled with ${status} after the body deadline`, async (context) => {
+    context.mock.timers.enable({ apis: ['setTimeout'] });
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {controller.enqueue(new Uint8Array(size));},
+      cancel() {cancelled = true;},
+    });
+    const request = new Request('https://api.test/scores', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body, duplex: 'half',
+    } as RequestInit & { duplex: 'half' });
+    const result = readJsonBody(request);
+    await new Promise((resolve) => setImmediate(resolve));
+    context.mock.timers.tick(15_000);
+    await assert.rejects(result, (error: unknown) => (
+      error instanceof Error && 'status' in error && error.status === status
+    ));
+    assert.equal(cancelled, true);
+  });
+}
+
+test('a slow JSON request that finishes before the body deadline is accepted', async (context) => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {streamController = controller; controller.enqueue(new TextEncoder().encode('{"value":'));},
+  });
+  const request = new Request('https://api.test/scores', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body, duplex: 'half',
+  } as RequestInit & { duplex: 'half' });
+  const result = readJsonBody(request);
+  await new Promise((resolve) => setImmediate(resolve));
+  context.mock.timers.tick(14_999);
+  streamController!.enqueue(new TextEncoder().encode('"島"}'));
+  streamController!.close();
+  assert.deepEqual(await result, { value: '島' });
+});
+
+test('accepts a maximum-size JSON body and decodes UTF-8 split across chunks', async () => {
+  const bytes = new TextEncoder().encode(JSON.stringify({ value: '島', padding: 'a'.repeat(2_020) }));
+  assert.equal(bytes.byteLength, 2_048);
+  const split = bytes.indexOf(0xe5) + 1;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {controller.enqueue(bytes.slice(0, split)); controller.enqueue(bytes.slice(split)); controller.close();},
+  });
+  const request = new Request('https://api.test/scores', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body, duplex: 'half',
+  } as RequestInit & { duplex: 'half' });
+  assert.deepEqual(await readJsonBody(request), { value: '島', padding: 'a'.repeat(2_020) });
 });
 
 test('handles CORS preflights and unknown routes explicitly', async () => {
@@ -1217,6 +1401,26 @@ test('rate limits repeated score submissions from the same client', async () => 
 
   assert.equal(limitedResponse.status, 429);
   assert.equal(limitedResponse.headers.get('retry-after'), '60');
+  assert.match(limitedResponse.headers.get('access-control-expose-headers') ?? '', /(?:^|,)retry-after(?:,|$)/);
+});
+
+test('limits score attempts independently of game session creation', async () => {
+  const env = createEnv();
+  const originalNow = Date.now;
+  let now = 1_800_000_000_000;
+  Date.now = () => now;
+  try {
+    const body = { playerName: 'テスト', score: 1, gameType: 'strawberry_rush', durationMs: 30_000 };
+    for (let index = 0; index < 8; index += 1) {
+      assert.equal((await worker.fetch(scoreRequest(body), env)).status, 400);
+    }
+    await startGameSession(env, 'strawberry_rush');
+    const limited = await worker.fetch(scoreRequest(body), env);
+    assert.equal(limited.status, 429);
+    assert.equal(limited.headers.get('retry-after'), '60');
+    now += 15_000;
+    assert.equal((await worker.fetch(scoreRequest(body), env)).status, 400);
+  } finally {Date.now = originalNow;}
 });
 
 test('removes transient rate-limit identifiers after the retention window', async () => {
@@ -1286,7 +1490,26 @@ test('scheduled maintenance removes both transient data sets', async () => {
   assert.deepEqual(db.gameSessions, []);
 });
 
-test('scheduled monitoring records health and notifies failure and recovery transitions', async () => {
+const monitorWebFixture = (
+  url: string, init?: RequestInit, release = 'a'.repeat(40), bundle?: { status: number; contentType: string },
+) => {
+  if (url.endsWith('/release.json')) {
+    return Response.json({ release, apiVersion: RANKINGS_API_VERSION });
+  }
+  if (url.endsWith('/app.js')) {
+    assert.equal(init?.method, 'HEAD');
+    assert.equal(init?.redirect, 'error');
+    return new Response(null, {
+      status: bundle?.status ?? 200,
+      headers: { 'content-type': bundle?.contentType ?? 'application/javascript' },
+    });
+  }
+  return new Response('<!doctype html><script src="/StrawberryApp/app.js"></script>', {
+    headers: { 'content-type': 'text/html; charset=utf-8' },
+  });
+};
+
+test('scheduled monitoring retries failed alerts and does not repeat acknowledged transitions', async () => {
   const env = createEnv({
     WEB_APP_URL: 'https://web.test/StrawberryApp',
     MONITOR_ALERT_WEBHOOK_URL: 'https://alerts.test/monitor',
@@ -1300,18 +1523,14 @@ test('scheduled monitoring records health and notifies failure and recovery tran
   globalThis.fetch = async (input, init) => {
     const url = String(input);
     if (url === 'https://alerts.test/monitor') {
+      assert.equal(init?.redirect, 'error');
       notifications.push(JSON.parse(String(init?.body)) as { status: string });
       return new Response(null, { status: webhookHealthy ? 204 : 503 });
     }
     if (!webHealthy) {
       return new Response('unavailable', { status: 503 });
     }
-    if (url.endsWith('/release.json')) {
-      return Response.json({ release: 'a'.repeat(40), apiVersion: RANKINGS_API_VERSION });
-    }
-    return new Response('<!doctype html><title>StrawberryApp</title>', {
-      headers: { 'content-type': 'text/html; charset=utf-8' },
-    });
+    return monitorWebFixture(url, init);
   };
   console.error = () => undefined;
 
@@ -1325,15 +1544,233 @@ test('scheduled monitoring records health and notifies failure and recovery tran
     assert.equal(db.heartbeats[0].status, 'unhealthy');
     assert.deepEqual(notifications.map(({ status }) => status), ['unhealthy']);
 
-    webHealthy = true;
     webhookHealthy = true;
+    await assert.rejects(worker.scheduled({}, env), /Production monitor failed/);
+    await assert.rejects(worker.scheduled({}, env), /Production monitor failed/);
+    assert.deepEqual(notifications.map(({ status }) => status), ['unhealthy', 'unhealthy']);
+
+    webHealthy = true;
+    webhookHealthy = false;
     await worker.scheduled({}, env);
     assert.equal(db.heartbeats[0].status, 'healthy');
-    assert.deepEqual(notifications.map(({ status }) => status), ['unhealthy', 'healthy']);
+    assert.deepEqual(notifications.map(({ status }) => status), ['unhealthy', 'unhealthy', 'healthy']);
+
+    webhookHealthy = true;
+    await worker.scheduled({}, env);
+    await worker.scheduled({}, env);
+    assert.deepEqual(notifications.map(({ status }) => status), ['unhealthy', 'unhealthy', 'healthy', 'healthy']);
 
     const health = await worker.fetch(new Request('https://api.test/health'), env);
     const body = await health.json() as { monitor: Record<string, unknown> };
     assert.deepEqual(Object.keys(body.monitor).sort(), ['checkedAt', 'latencyMs', 'status']);
+  } finally {
+    globalThis.fetch = originalFetch;
+    console.error = originalError;
+  }
+});
+
+test('monitor alert failures never log a secret webhook URL and remain retryable', async () => {
+  const webhook = 'https://alerts.test/hooks/private-token?key=secret-value';
+  const env = createEnv({ WEB_APP_URL: 'https://web.test/StrawberryApp', MONITOR_ALERT_WEBHOOK_URL: webhook });
+  const originalFetch = globalThis.fetch;
+  const originalError = console.error;
+  const events: string[] = [];
+  let attempts = 0;
+  globalThis.fetch = async (input) => {
+    if (String(input) === webhook) {
+      attempts += 1;
+      throw new Error(`Unable to send to ${webhook}`);
+    }
+    return new Response('unavailable', { status: 503 });
+  };
+  console.error = (...args: unknown[]) => {events.push(args.map(String).join(' '));};
+  try {
+    await assert.rejects(worker.scheduled({}, env), /Production monitor failed/);
+    await assert.rejects(worker.scheduled({}, env), /Production monitor failed/);
+    assert.equal(attempts, 2);
+    assert.ok(events.some((event) => event.includes('production_monitor_notification_failed')));
+    assert.equal(events.some((event) => event.includes('private-token') || event.includes('secret-value')), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+    console.error = originalError;
+  }
+});
+
+test('monitor check failures do not expose unexpected error text in alerts or heartbeats', async () => {
+  const secret = 'private-check-detail';
+  const env = createEnv({ WEB_APP_URL: 'https://web.test/StrawberryApp', MONITOR_ALERT_WEBHOOK_URL: 'https://alerts.test/monitor' });
+  const originalFetch = globalThis.fetch;
+  const originalError = console.error;
+  const messages: string[] = [];
+  const notifications: string[] = [];
+  globalThis.fetch = async (input, init) => {
+    if (String(input) === 'https://alerts.test/monitor') {
+      notifications.push(String(init?.body));
+      return new Response(null, { status: 204 });
+    }
+    throw new Error(secret);
+  };
+  console.error = (...args: unknown[]) => {messages.push(args.map(String).join(' '));};
+  try {
+    await assert.rejects(worker.scheduled({}, env), (error: unknown) => error instanceof Error && !error.message.includes(secret));
+    assert.equal(notifications.length, 1);
+    const db = env.DB as unknown as FakeD1Database;
+    assert.equal(JSON.stringify({ messages, notifications, heartbeats: db.heartbeats }).includes(secret), false);
+  } finally {globalThis.fetch = originalFetch; console.error = originalError;}
+});
+
+for (const failure of ['database', 'heartbeat-write'] as const) {
+  test(`cron reports ${failure} failure even when it cannot persist a heartbeat`, { timeout: 5_000 }, async () => {
+    const env = createEnv({
+      WEB_APP_URL: 'https://web.test/StrawberryApp',
+      MONITOR_ALERT_WEBHOOK_URL: 'https://alerts.test/monitor',
+    });
+    const db = env.DB as unknown as FakeD1Database;
+    const prepare = db.prepare.bind(db);
+    db.prepare = (sql) => {
+      if (failure === 'database' || sql.includes('INSERT INTO service_heartbeats')) {
+        throw new Error('D1 offline.');
+      }
+      return prepare(sql);
+    };
+    const originalFetch = globalThis.fetch;
+    const originalError = console.error;
+    let markNotification!: (payload: { monitor: string; status: string; details: string }) => void;
+    let releaseWebhook!: () => void;
+    const notification = new Promise<{ monitor: string; status: string; details: string }>((resolve) => {markNotification = resolve;});
+    const heldWebhook = new Promise<void>((resolve) => {releaseWebhook = resolve;});
+    const events: string[] = [];
+    globalThis.fetch = async (input, init) => {
+      const url = new URL(String(input));
+      if (url.hostname === 'alerts.test') {
+        markNotification(JSON.parse(String(init?.body)));
+        await heldWebhook;
+        return new Response(null, { status: 204 });
+      }
+      return monitorWebFixture(url.href, init);
+    };
+    console.error = (message: unknown) => {events.push(String(message));};
+    let cronFinished = false;
+    const scheduled = worker.scheduled({}, env);
+    const observedFailure = assert.rejects(scheduled.finally(() => {cronFinished = true;}), /D1/);
+    try {
+      const payload = await notification;
+      assert.equal(cronFinished, false);
+      assert.equal(payload.monitor, 'production');
+      assert.equal(payload.status, 'unhealthy');
+      assert.match(payload.details, /D1/);
+      assert.ok(events.some((event) => event.includes('"event":"production_monitor_failed"')));
+      assert.ok(events.some((event) => event.includes('"event":"production_monitor_heartbeat_write_failed"')));
+      assert.deepEqual(db.heartbeats, []);
+    } finally {
+      releaseWebhook();
+      globalThis.fetch = originalFetch;
+      console.error = originalError;
+      await observedFailure;
+    }
+  });
+}
+
+test('the Worker confirms release skew across observations but flags an unusable startup script immediately', async () => {
+  const apiRelease = 'a'.repeat(40);
+  const env = createEnv({
+    WEB_APP_URL: 'https://web.test/StrawberryApp',
+    MONITOR_ALERT_WEBHOOK_URL: 'https://alerts.test/monitor',
+    CF_VERSION_METADATA: { id: 'test', tag: apiRelease, timestamp: new Date().toISOString() },
+  });
+  const db = env.DB as unknown as FakeD1Database;
+  const previousFetch = globalThis.fetch;
+  const previousError = console.error;
+  const previousWarn = console.warn;
+  const notifications: string[] = [];
+  let webRelease = apiRelease;
+  const bundle = { status: 200, contentType: 'text/javascript' };
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    if (url === 'https://alerts.test/monitor') {
+      notifications.push(JSON.parse(String(init?.body)).status);
+      return new Response(null, { status: 204 });
+    }
+    return monitorWebFixture(url, init, webRelease, bundle);
+  };
+  console.error = () => undefined;
+  console.warn = () => undefined;
+  try {
+    await worker.scheduled({}, env);
+    assert.equal(db.heartbeats[0].status, 'healthy');
+    webRelease = 'b'.repeat(40);
+    await worker.scheduled({}, env);
+    assert.equal(db.heartbeats[0].status, 'pending');
+    assert.deepEqual(notifications, []);
+
+    webRelease = apiRelease;
+    await worker.scheduled({}, env);
+    assert.equal(db.heartbeats[0].status, 'healthy');
+    assert.deepEqual(notifications, []);
+
+    webRelease = 'c'.repeat(40);
+    await worker.scheduled({}, env);
+    assert.equal(db.heartbeats[0].status, 'pending');
+    await assert.rejects(worker.scheduled({}, env), /Release mismatch/);
+    await assert.rejects(worker.scheduled({}, env), /Release mismatch/);
+    assert.deepEqual(notifications, ['unhealthy']);
+
+    webRelease = apiRelease;
+    await worker.scheduled({}, env);
+    assert.equal(db.heartbeats[0].status, 'healthy');
+    assert.deepEqual(notifications, ['unhealthy', 'healthy']);
+    bundle.contentType = 'text/html';
+    await assert.rejects(worker.scheduled({}, env), /startup bundle is unavailable or invalid \(HTTP 200\)/);
+    assert.deepEqual(notifications, ['unhealthy', 'healthy', 'unhealthy']);
+    bundle.status = 404;
+    await assert.rejects(worker.scheduled({}, env), /startup bundle is unavailable or invalid \(HTTP 404\)/);
+    assert.deepEqual(notifications, ['unhealthy', 'healthy', 'unhealthy']);
+    bundle.status = 200;
+    bundle.contentType = 'text/javascript';
+    delete env.CF_VERSION_METADATA?.tag;
+    await assert.rejects(worker.scheduled({}, env), /Worker is missing its Git release tag/);
+  } finally {
+    globalThis.fetch = previousFetch;
+    console.error = previousError;
+    console.warn = previousWarn;
+  }
+});
+
+test('a missing GitHub scheduled run alerts once and does not mark production unhealthy', async () => {
+  const env = createEnv({
+    GITHUB_MONITOR_RUNS_URL: 'https://api.github.com/repos/example/app/actions/workflows/monitor.yml/runs',
+    MONITOR_ALERT_WEBHOOK_URL: 'https://alerts.test/monitor',
+  });
+  const db = env.DB as unknown as FakeD1Database;
+  const notifications: string[] = [];
+  const originalFetch = globalThis.fetch;
+  const originalError = console.error;
+  let lastSuccess = Date.now() - 61 * 60 * 1000;
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.hostname === 'alerts.test') {
+      const value = JSON.parse(String(init?.body)) as { monitor: string; status: string };
+      notifications.push(`${value.monitor}:${value.status}`);
+      return new Response(null, { status: 204 });
+    }
+    assert.equal(url.searchParams.get('branch'), 'main');
+    assert.equal(url.searchParams.get('event'), 'schedule');
+    assert.equal(url.searchParams.get('status'), 'success');
+    const boundary = url.searchParams.get('created') ?? '';
+    assert.ok(boundary.startsWith('>='));
+    assert.ok(Math.abs(Date.now() - Date.parse(boundary.slice(2)) - 60 * 60 * 1000) < 5_000);
+    return Response.json({ workflow_runs: [{ created_at: new Date(lastSuccess).toISOString(), updated_at: new Date().toISOString() }] });
+  };
+  console.error = () => undefined;
+  try {
+    await worker.scheduled({}, env);
+    await worker.scheduled({}, env);
+    assert.equal(db.heartbeats.find((row) => row.monitorName === 'github-schedule')?.status, 'unhealthy');
+    assert.equal(db.heartbeats.some((row) => row.monitorName === 'production'), false);
+    lastSuccess = Date.now();
+    await worker.scheduled({}, env);
+    assert.equal(db.heartbeats.find((row) => row.monitorName === 'github-schedule')?.status, 'healthy');
+    assert.deepEqual(notifications, ['github-schedule:unhealthy', 'github-schedule:healthy']);
   } finally {
     globalThis.fetch = originalFetch;
     console.error = originalError;

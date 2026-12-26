@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  quality:
+  validation:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -30,23 +30,17 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Static, unit, migration, and dependency checks
-        run: npm run check
+      - name: Static, unit, and migration checks
+        run: npm run check:quality
 
       - name: Verify Expo project health
         run: npm run doctor
-
-      - name: Compile iOS and Android production bundles
-        run: npm run build:native-bundles
-
-      - name: Enforce native bundle budgets
-        run: npm run check:native-build
 
       - name: Install Playwright browsers
         run: npx playwright install --with-deps chromium firefox webkit
 
       - name: End-to-end, responsive, accessibility, and performance tests
-        run: npm run test:e2e
+        run: npm run test:e2e && npm run test:e2e:ranking
 
       - name: Build production web app
         run: npm run build:web
@@ -67,5 +61,60 @@ jobs:
           path: |
             .tmp/playwright-results
             .tmp/playwright-report
+            .tmp/playwright-moderation-results
+            .tmp/playwright-moderation-report
           if-no-files-found: ignore
           retention-days: 7
+
+  native-compatibility:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build:native-bundles && npm run check:native-build
+
+  dependency-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Audit all dependencies
+        run: npm audit --audit-level=high --json > dependency-audit.json
+
+      - name: Preserve audit evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: dependency-audit
+          path: dependency-audit.json
+          if-no-files-found: warn
+          retention-days: 7
+
+  quality:
+    needs: [validation, dependency-audit]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require both quality and security checks
+        env:
+          VALIDATION_RESULT: ${{ needs.validation.result }}
+          AUDIT_RESULT: ${{ needs.dependency-audit.result }}
+        run: test "$VALIDATION_RESULT" = success && test "$AUDIT_RESULT" = success

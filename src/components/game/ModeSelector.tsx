@@ -1,5 +1,6 @@
 import React from 'react';
-import { StyleSheet, Text, TouchableOpacity, useWindowDimensions, View } from 'react-native';
+import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { useGameViewport } from '../GameViewport';
 import { FONT_WEIGHT_BOLD, MARU_GOTHIC_FONT } from '../../constants/fonts';
 import { GAME_MODE_CONFIG, GAME_MODE_ORDER } from '../../gameConfig';
 import { getTheme } from '../../theme';
@@ -9,12 +10,13 @@ type ModeSelectorProps = {
   value: GameMode;
   onChange: (mode: GameMode) => void;
   darkMode?: boolean;
+  disabled?: boolean;
 };
 
-const ModeSelector: React.FC<ModeSelectorProps> = ({ value, onChange, darkMode = false }) => {
+const ModeSelector: React.FC<ModeSelectorProps> = ({ value, onChange, darkMode = false, disabled = false }) => {
   const theme = getTheme(darkMode);
-  const { width } = useWindowDimensions();
-  const compact = width < 480;
+  const { width, height } = useGameViewport();
+  const compact = width < 480 && (height > 430 || width < 360);
 
   return (
     <View
@@ -30,8 +32,9 @@ const ModeSelector: React.FC<ModeSelectorProps> = ({ value, onChange, darkMode =
             key={mode}
             accessibilityRole="button"
             accessibilityLabel={`${config.shortLabel}モードを選択`}
-            accessibilityState={{ selected }}
+            accessibilityState={{ selected, disabled }}
             aria-pressed={selected}
+            disabled={disabled}
             onPress={() => onChange(mode)}
             style={[
               styles.button,

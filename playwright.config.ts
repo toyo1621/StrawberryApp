@@ -1,7 +1,18 @@
 import { defineConfig, devices } from '@playwright/test';
 
+export const previewServer = {
+  command: 'npm run build:web:e2e && PORT=4173 npm run preview',
+  url: 'http://127.0.0.1:4173/__strawberry_preview_health',
+  reuseExistingServer: false,
+  timeout: 120_000,
+  env: { EXPO_NO_DOTENV: '1', EXPO_PUBLIC_BASE_URL: '', EXPO_PUBLIC_RANKINGS_API_URL: '' },
+};
+
+export const rankingTests = ['**/moderation.spec.ts', '**/ranking-*.spec.ts'];
+
 export default defineConfig({
   testDir: './e2e',
+  testIgnore: rankingTests,
   outputDir: '.tmp/playwright-results',
   fullyParallel: true,
   forbidOnly: Boolean(process.env.CI),
@@ -29,10 +40,5 @@ export default defineConfig({
       },
     },
   ],
-  webServer: {
-    command: 'npm run build:web:e2e && PORT=4173 npm run preview',
-    url: 'http://127.0.0.1:4173/__strawberry_preview_health',
-    reuseExistingServer: false,
-    timeout: 120_000,
-  },
+  webServer: previewServer,
 });

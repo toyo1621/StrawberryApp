@@ -1,5 +1,6 @@
 import {
-  extractJavaScriptPaths,
+  getStartupScriptUrls,
+  hasFaviconHeader,
   hasHealthyJavaScriptBundles,
   isReleaseMetadata,
 } from './operational-contracts.mjs';
@@ -39,12 +40,12 @@ for (let attempt = 1; attempt <= 5; attempt += 1) {
       throw new Error('Web app did not return the expected application shell.');
     }
 
-    const scriptPaths = extractJavaScriptPaths(html);
-    if (scriptPaths.length === 0) {
+    const scriptUrls = getStartupScriptUrls(html, response.url);
+    if (scriptUrls.length === 0) {
       throw new Error('Web app shell does not reference its JavaScript bundle.');
     }
-    const scriptBundles = await Promise.all(scriptPaths.map(async (scriptPath) => {
-      const scriptResponse = await fetch(new URL(scriptPath, response.url), {
+    const scriptBundles = await Promise.all(scriptUrls.map(async (scriptUrl) => {
+      const scriptResponse = await fetch(scriptUrl, {
         headers: { accept: 'text/javascript' },
         signal: AbortSignal.timeout(10_000),
       });
@@ -64,9 +65,9 @@ for (let attempt = 1; attempt <= 5; attempt += 1) {
       headers: { accept: 'image/*' },
       signal: AbortSignal.timeout(10_000),
     });
-    const faviconBytes = await faviconResponse.arrayBuffer();
-    if (!faviconResponse.ok || faviconBytes.byteLength < 100) {
-      throw new Error('Web app favicon is missing or empty.');
+    const faviconBytes = new Uint8Array(await faviconResponse.arrayBuffer());
+    if (!faviconResponse.ok || !hasFaviconHeader(faviconBytes)) {
+      throw new Error('Web app favicon is missing or is not an ICO file.');
     }
 
     const releaseResponse = await fetch(`${webUrl}/release.json?_smoke=${Date.now()}`, {

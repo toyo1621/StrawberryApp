@@ -73,8 +73,15 @@ export const deletePlayerScores = async (
   env: Env,
 ): Promise<{ deleted: number }> => {
   const ownerHash = await getPlayerOwnerHash(request);
-  const result = await env.DB.prepare(
-    'DELETE FROM rankings WHERE owner_hash = ?',
-  ).bind(ownerHash).run();
+  const [result] = await env.DB.batch([
+    env.DB.prepare('DELETE FROM rankings WHERE owner_hash = ?').bind(ownerHash),
+    env.DB.prepare('DELETE FROM game_sessions WHERE owner_hash = ?').bind(ownerHash),
+    env.DB.prepare('DELETE FROM player_blocks WHERE blocker_hash = ?').bind(ownerHash),
+    env.DB.prepare('DELETE FROM ranking_reports WHERE reporter_hash = ?').bind(ownerHash),
+    env.DB.prepare('UPDATE player_blocks SET name_snapshot = ? WHERE subject_key = ?')
+      .bind('削除済みユーザー', `owner:${ownerHash}`),
+    env.DB.prepare('UPDATE ranking_reports SET name_snapshot = ? WHERE subject_key = ?')
+      .bind('削除済みユーザー', `owner:${ownerHash}`),
+  ]);
   return { deleted: result.meta.changes ?? 0 };
 };

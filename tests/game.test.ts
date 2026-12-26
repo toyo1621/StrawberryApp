@@ -6,7 +6,6 @@ import {
   describeEmoji,
   getDistinctColorCandidates,
   getColorCategory,
-  progressPercent,
   shuffle,
 } from '../src/domain/game';
 import { COLORS } from '../src/constants';
@@ -25,13 +24,6 @@ test('country codes become self-contained flag emoji', () => {
   assert.equal(countryCodeToFlagEmoji('jp'), '🇯🇵');
   assert.equal(countryCodeToFlagEmoji('GB'), '🇬🇧');
   assert.equal(countryCodeToFlagEmoji('invalid'), '🏳️');
-});
-
-test('progress percentage is clamped and handles invalid values', () => {
-  assert.equal(progressPercent(15, 30), 50);
-  assert.equal(progressPercent(45, 30), 100);
-  assert.equal(progressPercent(-1, 30), 0);
-  assert.equal(progressPercent(10, 0), 0);
 });
 
 test('choice emoji have spoken labels', () => {

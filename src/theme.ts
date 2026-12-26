@@ -16,7 +16,7 @@ export type AppTheme = {
   infoBackground: string;
 };
 
-export const LIGHT_THEME: AppTheme = {
+const LIGHT_THEME: AppTheme = {
   background: '#fff1f5',
   surface: '#ffffff',
   surfaceMuted: '#f8fafc',
@@ -34,7 +34,7 @@ export const LIGHT_THEME: AppTheme = {
   infoBackground: '#eff6ff',
 };
 
-export const DARK_THEME: AppTheme = {
+const DARK_THEME: AppTheme = {
   background: '#151923',
   surface: '#222837',
   surfaceMuted: '#2d3547',

@@ -1,3 +1,6 @@
+import { RankingPostingDisabledError, withRankingPostingAllowed } from './settingsService';
+import { rankingFetch } from './rankingFetch';
+
 const API_TIMEOUT_MS = 6_000;
 const API_ATTEMPTS = 2;
 const MAX_RETRY_DELAY_MS = 2_000;
@@ -10,10 +13,15 @@ export class RankingsApiError extends Error {
     message: string,
     public status?: number,
     public retryAfterMs?: number,
+    public code?: string,
   ) {
     super(message);
   }
 }
+
+export const isRankingModerationError = (error: unknown): error is RankingsApiError => (
+  error instanceof RankingsApiError && ['NAME_NOT_ALLOWED', 'PLAYER_RESTRICTED'].includes(error.code ?? '')
+);
 
 const isRetryableStatus = (status: number | undefined): boolean => (
   status === undefined
@@ -23,6 +31,7 @@ const isRetryableStatus = (status: number | undefined): boolean => (
 );
 
 export const isTemporaryApiFailure = (error: unknown): boolean => {
+  if (error instanceof RankingPostingDisabledError) {return false;}
   const status = error instanceof RankingsApiError ? error.status : undefined;
   return isRetryableStatus(status);
 };
@@ -48,13 +57,13 @@ const parseRetryAfter = (value: string | null): number | undefined => {
   }
   const seconds = Number(value);
   if (Number.isFinite(seconds) && seconds >= 0) {
-    return Math.min(seconds * 1_000, MAX_RETRY_DELAY_MS);
+    return seconds * 1_000;
   }
   const date = Date.parse(value);
   if (!Number.isFinite(date)) {
     return undefined;
   }
-  return Math.min(Math.max(0, date - Date.now()), MAX_RETRY_DELAY_MS);
+  return Math.max(0, date - Date.now());
 };
 
 const getRetryDelay = (error: unknown, attempt: number): number => {
@@ -68,22 +77,33 @@ const getRetryDelay = (error: unknown, attempt: number): number => {
 
 const requestOnce = async <T>(
   path: string,
-  parse: (value: unknown) => T,
+  parse: (value: unknown, response: Response) => T,
   init: RequestInit,
   timeoutMs: number,
+  beforePost?: () => Promise<boolean>,
 ): Promise<T> => {
   const controller = new AbortController();
+  const cancel = () => controller.abort();
+  if (init.signal?.aborted) {cancel();} else {init.signal?.addEventListener('abort', cancel, { once: true });}
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(`${rankingsApiUrl}${path}`, {
+    const headers = new Headers(init.headers);
+    if (!headers.has('accept')) {headers.set('accept', 'application/json');}
+    if (init.body && !headers.has('content-type')) {headers.set('content-type', 'application/json');}
+    const dispatch = () => rankingFetch(`${rankingsApiUrl}${path}`, {
       ...init,
+      redirect: 'error',
+      credentials: 'omit',
       signal: controller.signal,
-      headers: {
-        accept: 'application/json',
-        ...(init.body ? { 'content-type': 'application/json' } : {}),
-        ...(init.headers || {}),
-      },
+      headers,
     });
+    // Do not hold the preferences lock until the server responds: a sent request cannot be unsent.
+    const response = init.method === 'POST' && (path === '/scores' || path === '/game-sessions')
+      ? await withRankingPostingAllowed(async () => {
+        if (beforePost && !await beforePost()) {throw new RankingPostingDisabledError();}
+        return { sent: dispatch() };
+      }).then(({ sent }) => sent)
+      : await dispatch();
     const body = await response.json().catch(() => null) as unknown;
     if (!response.ok) {
       const message = body && typeof body === 'object' && 'error' in body
@@ -93,19 +113,21 @@ const requestOnce = async <T>(
         message,
         response.status,
         parseRetryAfter(response.headers.get('retry-after')),
+        body && typeof body === 'object' && 'code' in body && typeof body.code === 'string' ? body.code : undefined,
       );
     }
-    return parse(body);
+    return parse(body, response);
   } finally {
     clearTimeout(timeout);
+    init.signal?.removeEventListener('abort', cancel);
   }
 };
 
 export const apiRequest = async <T>(
   path: string,
-  parse: (value: unknown) => T,
+  parse: (value: unknown, response: Response) => T,
   init: RequestInit = {},
-  policy: { attempts?: number; timeoutMs?: number } = {},
+  policy: { attempts?: number; timeoutMs?: number; beforePost?: () => Promise<boolean> } = {},
 ): Promise<T> => {
   if (!hasRankingsApi()) {
     throw new RankingsApiError('Rankings API URL is not configured.');
@@ -116,14 +138,19 @@ export const apiRequest = async <T>(
   const timeoutMs = policy.timeoutMs ?? API_TIMEOUT_MS;
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     try {
-      return await requestOnce(path, parse, init, timeoutMs);
+      return await requestOnce(path, parse, init, timeoutMs, policy.beforePost);
     } catch (error) {
+      if (attempt > 0 && error instanceof RankingPostingDisabledError) {
+        throw new RankingPostingDisabledError(true);
+      }
       lastError = error;
-      const status = error instanceof RankingsApiError ? error.status : undefined;
-      if (!isRetryableStatus(status) || attempt === attempts - 1) {
+      if (init.signal?.aborted || !isTemporaryApiFailure(error) || attempt === attempts - 1) {
         throw error;
       }
-      await wait(getRetryDelay(error, attempt));
+      const delay = getRetryDelay(error, attempt);
+      if (delay > MAX_RETRY_DELAY_MS) {throw error;}
+      await wait(delay);
+      if (init.signal?.aborted) {throw error;}
     }
   }
 

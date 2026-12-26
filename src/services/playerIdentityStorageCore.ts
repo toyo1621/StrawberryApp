@@ -1,3 +1,5 @@
+import { settleStorageOperations } from './deviceStorageLock';
+
 export interface PlayerIdentityStorage {
   getItem(key: string): Promise<string | null>;
   setItem(key: string, value: string): Promise<void>;
@@ -10,12 +12,12 @@ export const createMigratingPlayerIdentityStorage = (
 ): PlayerIdentityStorage => ({
   getItem: async (key) => {
     const secured = await secureStorage.getItem(key);
-    if (secured) {
+    if (secured !== null) {
       return secured;
     }
 
     const legacy = await legacyStorage.getItem(key);
-    if (!legacy) {
+    if (legacy === null) {
       return null;
     }
 
@@ -28,7 +30,7 @@ export const createMigratingPlayerIdentityStorage = (
     await legacyStorage.removeItem(key);
   },
   removeItem: async (key) => {
-    await Promise.all([
+    await settleStorageOperations([
       secureStorage.removeItem(key),
       legacyStorage.removeItem(key),
     ]);

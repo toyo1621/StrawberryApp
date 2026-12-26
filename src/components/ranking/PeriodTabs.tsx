@@ -22,16 +22,16 @@ const PeriodTabs: React.FC<PeriodTabsProps> = ({ value, onChange, accent, darkMo
   const theme = getTheme(darkMode);
 
   return (
-    <View accessibilityRole="tablist" style={[styles.container, { borderColor: theme.border }]}>
+    <View role="group" accessibilityLabel="ランキング期間" style={[styles.container, { borderColor: theme.border }]}>
       {PERIODS.map((period) => {
         const selected = value === period.value;
         return (
           <TouchableOpacity
             key={period.value}
-            accessibilityRole="tab"
+            accessibilityRole="button"
             accessibilityLabel={`${period.label}ランキング`}
-            accessibilityState={{ selected }}
-            aria-selected={selected}
+            aria-pressed={selected}
+            activeOpacity={1}
             onPress={() => onChange(period.value)}
             style={[
               styles.tab,
@@ -58,11 +58,11 @@ const styles = StyleSheet.create({
   },
   tab: {
     flex: 1,
-    minWidth: 64,
+    minWidth: 0,
     minHeight: 44,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 8,
+    paddingHorizontal: 4,
   },
   label: {
     fontFamily: MARU_GOTHIC_FONT,

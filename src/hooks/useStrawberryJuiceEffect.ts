@@ -12,13 +12,13 @@ export const useStrawberryJuiceEffect = (): StrawberryJuiceEffect => {
   const [showStrawberryJuice, setShowStrawberryJuice] = useState(false);
   const juiceScale = useRef(new Animated.Value(0)).current;
   const juiceOpacity = useRef(new Animated.Value(0)).current;
-  const reduceMotionRef = useRef(false);
+  const reduceMotionRef = useRef(true);
   const reducedMotionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     void AccessibilityInfo.isReduceMotionEnabled().then((enabled) => {
       reduceMotionRef.current = enabled;
-    });
+    }).catch(() => {reduceMotionRef.current = true;});
     const subscription = AccessibilityInfo.addEventListener('reduceMotionChanged', (enabled) => {
       reduceMotionRef.current = enabled;
     });

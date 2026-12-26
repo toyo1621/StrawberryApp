@@ -1,41 +1,44 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { COUNTRIES } from '../constants';
 import { Country, GameMode } from '../types';
 import { MARU_GOTHIC_FONT, FONT_WEIGHT_BOLD } from '../constants/fonts';
 import { countryCodeToFlagEmoji, shuffle } from '../domain/game';
-import { ANSWER_FEEDBACK_MS, GAMEPLAY_RULES } from '../gameRules';
+import { GAMEPLAY_RULES } from '../gameRules';
+import { useAnswerCooldown } from '../hooks/useAnswerCooldown';
+import { useGameScore } from '../hooks/useGameScore';
 import { useGameTimer } from '../hooks/useGameTimer';
 import AnswerFeedback from './game/AnswerFeedback';
 import GameFrame from './game/GameFrame';
+import { useShortGameViewport } from './GameViewport';
 
 const RULES = GAMEPLAY_RULES[GameMode.FLAG];
 
 interface FlagGameScreenProps {
-  onGameOver: (score: number) => void;
+  onGameOver: (score: number, endedAt?: number) => void;
+  onTimerStart: (startedAt: number) => void;
   hapticsEnabled?: boolean;
   darkMode?: boolean;
   onBackToHome?: () => void;
 }
 
-const FlagGameScreen: React.FC<FlagGameScreenProps> = ({ onGameOver, hapticsEnabled = true, darkMode = false, onBackToHome }) => {
-  const [score, setScore] = useState(0);
-  const scoreRef = useRef(0);
+const FlagGameScreen: React.FC<FlagGameScreenProps> = ({ onGameOver, onTimerStart, hapticsEnabled = true, darkMode = false, onBackToHome }) => {
+  const { score, scoreRef, addPoints } = useGameScore();
   const [countries, setCountries] = useState<Country[]>([]);
   const [correctCountryIndex, setCorrectCountryIndex] = useState(-1);
   const [targetCountryName, setTargetCountryName] = useState('');
   const [feedback, setFeedback] = useState<{ index: number; type: 'correct' | 'incorrect' } | null>(null);
   const [encouragementMessage, setEncouragementMessage] = useState<string>('');
 
-  const feedbackTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const processingClickRef = useRef(false);
-  const handleTimeExpired = useCallback(() => onGameOver(scoreRef.current), [onGameOver]);
-  const { adjustTime, gameEnded, gameEndedRef, timeLeft } = useGameTimer({
+  const handleTimeExpired = useCallback((endedAt: number) => onGameOver(scoreRef.current, endedAt), [onGameOver, scoreRef]);
+  const { adjustTime, isPlaying, gameEnded, gameEndedRef, timeLeft } = useGameTimer({
     initialTicks: RULES.initialTimeTicks,
     maximumDurationTicks: RULES.maxSessionTicks,
     onExpire: handleTimeExpired,
+    onStart: onTimerStart,
   });
+  const { canAnswer, tryAnswer, afterFeedback } = useAnswerCooldown(isPlaying, gameEnded, Boolean(feedback));
 
   // 応援の言葉リスト（国旗モード用）
   const encouragementMessages = [
@@ -70,27 +73,15 @@ const FlagGameScreen: React.FC<FlagGameScreenProps> = ({ onGameOver, hapticsEnab
 
   useEffect(() => {
     generateNewCountries();
-    
-    return () => {
-      if (feedbackTimeoutRef.current) {
-        clearTimeout(feedbackTimeoutRef.current);
-      }
-    };
   }, [generateNewCountries]);
 
   const handleChoice = (index: number) => {
-    if (feedback || processingClickRef.current || gameEnded || gameEndedRef.current) {return;}
-    
-    processingClickRef.current = true;
+    if (!tryAnswer()) {return;}
 
     const isCorrect = index === correctCountryIndex;
 
     if (isCorrect) {
-      setScore(prevScore => {
-        const newScore = prevScore + RULES.regularPoints;
-        scoreRef.current = newScore;
-        return newScore;
-      });
+      addPoints(RULES.regularPoints);
       adjustTime(RULES.regularTimeBonusTicks);
       setFeedback({ index, type: 'correct' });
       // 応援メッセージをランダムに選択
@@ -98,25 +89,21 @@ const FlagGameScreen: React.FC<FlagGameScreenProps> = ({ onGameOver, hapticsEnab
       setEncouragementMessage(randomMessage);
       // ハプティックフィードバック（正解）
       if (hapticsEnabled) {
-        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
       }
     } else {
       adjustTime(-RULES.penaltyTicks);
       setFeedback({ index, type: 'incorrect' });
       // ハプティックフィードバック（不正解）
       if (hapticsEnabled) {
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => undefined);
       }
     }
     
-    feedbackTimeoutRef.current = setTimeout(() => {
-      if (!gameEndedRef.current) {
-        processingClickRef.current = false;
-        generateNewCountries();
-      }
-    }, ANSWER_FEEDBACK_MS);
+    afterFeedback(generateNewCountries);
   };
 
+  const shortScreen = useShortGameViewport();
   return (
     <GameFrame
       mode={GameMode.FLAG}
@@ -127,8 +114,12 @@ const FlagGameScreen: React.FC<FlagGameScreenProps> = ({ onGameOver, hapticsEnab
       darkMode={darkMode}
       onBackToHome={onBackToHome}
     >
-      <View style={styles.gameArea}>
-        <View style={styles.questionContainer}>
+      <View style={[styles.gameArea, shortScreen && styles.gameAreaShort]}>
+        <View
+          aria-live="polite"
+          role="status"
+          style={[styles.questionContainer, shortScreen && styles.questionContainerShort]}
+        >
           <Text style={[styles.questionText, darkMode && styles.questionTextDark]}>{targetCountryName}</Text>
           <Text style={[styles.questionText, darkMode && styles.questionTextDark]}>の国旗はどっち？</Text>
         </View>
@@ -138,17 +129,18 @@ const FlagGameScreen: React.FC<FlagGameScreenProps> = ({ onGameOver, hapticsEnab
               key={index}
               accessibilityRole="button"
               accessibilityLabel={`選択肢${index + 1}、${country.name}の国旗`}
-              accessibilityState={{ disabled: Boolean(feedback) || gameEnded }}
+              accessibilityState={{ disabled: !canAnswer }}
               onPress={() => handleChoice(index)}
-              disabled={!!feedback || gameEnded}
+              disabled={!canAnswer}
               style={[
                 styles.choiceButton,
+                shortScreen && styles.choiceButtonShort,
                 darkMode && styles.choiceButtonDark,
                 feedback && feedback.index !== index && styles.choiceButtonInactive,
                 gameEnded && styles.choiceButtonInactive,
               ]}
             >
-              <Text accessible={false} style={styles.flagEmoji}>{countryCodeToFlagEmoji(country.code)}</Text>
+              <Text accessible={false} style={[styles.flagEmoji, shortScreen && styles.flagEmojiShort]}>{countryCodeToFlagEmoji(country.code)}</Text>
             </TouchableOpacity>
           ))}
         </View>
@@ -170,10 +162,12 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     minHeight: 300,
   },
+  gameAreaShort: { minHeight: 0 },
   questionContainer: {
     alignItems: 'center',
     marginBottom: 32,
   },
+  questionContainerShort: { marginBottom: 8 },
   questionText: {
     fontSize: 24,
     fontWeight: FONT_WEIGHT_BOLD,
@@ -188,8 +182,9 @@ const styles = StyleSheet.create({
     maxWidth: 384,
   },
   choiceButton: {
-    width: 144,
-    height: 144,
+    width: '48%',
+    maxWidth: 144,
+    aspectRatio: 1,
     backgroundColor: '#f0fdf4',
     borderRadius: 8,
     alignItems: 'center',
@@ -198,6 +193,7 @@ const styles = StyleSheet.create({
     borderWidth: 2,
     borderColor: '#e5e7eb',
   },
+  choiceButtonShort: { maxWidth: 112, padding: 8 },
   choiceButtonInactive: {
     opacity: 0.5,
   },
@@ -205,6 +201,7 @@ const styles = StyleSheet.create({
     fontSize: 72,
     lineHeight: 88,
   },
+  flagEmojiShort: { fontSize: 54, lineHeight: 66 },
   questionTextDark: {
     color: '#f9fafb',
   },

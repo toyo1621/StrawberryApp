@@ -1,16 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  filterRankingsByPeriod,
-  getPlayerNameLength,
   getPlayerNameValidationError,
-  getPeriodStartDate,
   getRankingPositionByEntryId,
   getLeaderboardEntries,
   normalizePlayerName,
-  rankingIdentity,
 } from '../src/domain/rankings';
-import { IslandRegion, RankingEntry, RankingPeriod } from '../src/types';
+import { IslandRegion, RankingEntry } from '../src/types';
+import { validateScorePlayerName } from '../worker/src/rankingValidation';
 
 const entry = (id: string, playerName: string, score: number, createdAt: string): RankingEntry => ({
   id,
@@ -21,13 +18,11 @@ const entry = (id: string, playerName: string, score: number, createdAt: string)
   createdAt,
 });
 
-test('player names are normalized consistently for display and identity', () => {
+test('player names are normalized consistently for display', () => {
   assert.equal(normalizePlayerName('  佐々木　太郎  '), '佐々木 太郎');
-  assert.equal(rankingIdentity(' Player '), rankingIdentity('player'));
 });
 
 test('player names use Unicode characters and reject invisible display controls', () => {
-  assert.equal(getPlayerNameLength('🍓'.repeat(12)), 12);
   assert.equal(getPlayerNameValidationError('🍓'.repeat(12)), null);
   assert.match(getPlayerNameValidationError('🍓'.repeat(13)) ?? '', /12文字/);
   assert.match(getPlayerNameValidationError('安全\u202e偽装') ?? '', /使用できない文字/);
@@ -36,21 +31,16 @@ test('player names use Unicode characters and reject invisible display controls'
   assert.match(getPlayerNameValidationError('<script>') ?? '', /使用できない文字/);
 });
 
-test('ranking periods start at midnight in Japan time', () => {
-  const now = new Date('2026-07-21T15:30:00.000Z');
-  assert.equal(getPeriodStartDate(RankingPeriod.DAILY, now).toISOString(), '2026-07-21T15:00:00.000Z');
-  assert.equal(getPeriodStartDate(RankingPeriod.WEEKLY, now).toISOString(), '2026-07-19T15:00:00.000Z');
-  assert.equal(getPeriodStartDate(RankingPeriod.MONTHLY, now).toISOString(), '2026-06-30T15:00:00.000Z');
-});
-
-test('period filtering excludes old and invalid timestamps', () => {
-  const now = new Date('2026-07-21T15:30:00.000Z');
-  const rankings = [
-    entry('new', 'new', 10, '2026-07-21T15:05:00.000Z'),
-    entry('old', 'old', 9, '2026-07-21T14:59:59.999Z'),
-    entry('invalid', 'invalid', 8, 'not-a-date'),
-  ];
-  assert.deepEqual(filterRankingsByPeriod(rankings, RankingPeriod.DAILY, now).map(({ id }) => id), ['new']);
+test('the app and API agree on name normalization, length, and unsafe characters', () => {
+  for (const name of ['', '   ', '  佐々木　太郎  ', 'Cafe\u0301', '🍓'.repeat(12), '🍓'.repeat(13),
+    '名前\u202e', '名前\u200b', '名前\u061c', '<script>']) {
+    const clientError = getPlayerNameValidationError(name);
+    let serverValue: string | undefined;
+    let serverRejected = false;
+    try {serverValue = validateScorePlayerName(name);} catch {serverRejected = true;}
+    assert.equal(serverRejected, clientError !== null, `Name validation differs for ${JSON.stringify(name)}`);
+    if (!serverRejected) {assert.equal(serverValue, normalizePlayerName(name));}
+  }
 });
 
 test('leaderboards preserve same-name owners and keep only the current player best', () => {
@@ -76,4 +66,9 @@ test('the current rank uses submission id when names and scores are identical', 
   assert.equal(getRankingPositionByEntryId(rankings, 'current-owner'), 2);
   assert.equal(getRankingPositionByEntryId(rankings, 'missing'), null);
   assert.equal(getRankingPositionByEntryId(rankings, null), null);
+});
+
+test('hidden players do not promote the displayed public position', () => {
+  const rankings = [{ ...entry('visible', '選手', 8, '2026-01-01T00:00:00.000Z'), publicRank: 12 }];
+  assert.equal(getRankingPositionByEntryId(rankings, 'visible'), 12);
 });

@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { AccessibilityInfo } from 'react-native';
+import { AccessibilityInfo, Platform } from 'react-native';
 import { GameState } from '../types';
 
 const SCREEN_ANNOUNCEMENTS: Record<GameState, string> = {
@@ -20,6 +20,6 @@ const SCREEN_ANNOUNCEMENTS: Record<GameState, string> = {
 
 export const useScreenAnnouncement = (gameState: GameState): void => {
   useEffect(() => {
-    AccessibilityInfo.announceForAccessibility(SCREEN_ANNOUNCEMENTS[gameState]);
+    if (Platform.OS !== 'web') {AccessibilityInfo.announceForAccessibility(SCREEN_ANNOUNCEMENTS[gameState]);}
   }, [gameState]);
 };

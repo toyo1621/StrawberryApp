@@ -16,8 +16,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
 
 let settingsWriteTail: Promise<void> = Promise.resolve();
 
-const withSettingsWriteLock = <T>(operation: () => Promise<T>): Promise<T> => {
-  const result = settingsWriteTail.then(operation, operation);
+const withSettingsLock = <T>(operation: () => Promise<T>): Promise<T> => {
+  const result = settingsWriteTail.then(async (): Promise<T> => {
+    const locks = globalThis.navigator?.locks;
+    return locks ? await locks.request('strawberry:settings', operation) : operation();
+  });
   settingsWriteTail = result.then(() => undefined, () => undefined);
   return result;
 };
@@ -43,9 +46,8 @@ const readSettings = async (): Promise<AppSettings> => {
 
     return { ...DEFAULT_SETTINGS, ...parsed };
   } catch (error) {
-    console.warn('Invalid saved settings were reset.', error);
-    await AsyncStorage.removeItem(SETTINGS_KEY);
-    return { ...DEFAULT_SETTINGS };
+    console.warn('Invalid saved settings; ranking writes remain disabled.', error);
+    return { ...DEFAULT_SETTINGS, onlineRankingsEnabled: false };
   }
 };
 
@@ -58,19 +60,43 @@ const writeSettings = async (settings: AppSettings): Promise<void> => {
   await AsyncStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
 };
 
-export const saveSettings = (settings: AppSettings): Promise<void> => (
-  withSettingsWriteLock(() => writeSettings(settings))
-);
-
-export const updateSettings = async (updates: Partial<AppSettings>): Promise<AppSettings> => {
-  return withSettingsWriteLock(async () => {
+export const updateSettings = async (
+  updates: Partial<AppSettings>,
+  hooks: {
+    beforeWrite?: (current: AppSettings, next: AppSettings) => Promise<void>;
+    afterWrite?: (settings: AppSettings) => Promise<void>;
+  } = {},
+): Promise<AppSettings> => {
+  return withSettingsLock(async () => {
     const currentSettings = await readSettings();
     const newSettings = { ...currentSettings, ...updates };
+    await hooks.beforeWrite?.(currentSettings, newSettings);
     await writeSettings(newSettings);
+    await hooks.afterWrite?.(newSettings);
     return newSettings;
   });
 };
 
 export const clearSettings = async (): Promise<void> => {
-  await withSettingsWriteLock(() => AsyncStorage.removeItem(SETTINGS_KEY));
+  await withSettingsLock(() => AsyncStorage.removeItem(SETTINGS_KEY));
+};
+
+export class RankingPostingDisabledError extends Error {
+  constructor(readonly afterAttempt = false) {super('Online ranking writes are disabled or preferences could not be read.');}
+}
+
+export const withRankingPostingAllowed = <T>(operation: () => Promise<T>): Promise<T> => (
+  withSettingsLock(async () => {
+    const allowed = await readSettings().then(({ onlineRankingsEnabled }) => onlineRankingsEnabled, () => false);
+    if (!allowed) {throw new RankingPostingDisabledError();}
+    return operation();
+  })
+);
+
+export const observeBrowserSettings = (listener: () => void): (() => void) => {
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === SETTINGS_KEY || event.key === null) {listener();}
+  };
+  window.addEventListener('storage', onStorage);
+  return () => window.removeEventListener('storage', onStorage);
 };
