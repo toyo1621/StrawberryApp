@@ -8,7 +8,7 @@ import {
   getColorCategory,
   shuffle,
 } from '../src/domain/game';
-import { COLORS } from '../src/constants';
+import { COLORS } from '../src/data/colors';
 
 test('shuffle is deterministic with an injected random source and does not mutate input', () => {
   const source = [1, 2, 3, 4];

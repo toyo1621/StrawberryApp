@@ -1,0 +1,27 @@
+/* Use an inset double ring: the period switcher clips outside outlines. */
+:is(button, input, [role="button"], [role="switch"], a):focus-visible,
+input:focus {
+  outline: 2px solid #fff !important;
+  outline-offset: -4px;
+  box-shadow: inset 0 0 0 5px #172033 !important;
+}
+
+[aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  bottom: 2px;
+  width: 20px;
+  height: 3px;
+  border-radius: 2px;
+  background-color: #fff;
+  pointer-events: none;
+}
+
+@media (forced-colors: active) {
+  [aria-pressed="true"]::after {
+    border-bottom: 3px solid ButtonText;
+  }
+  :focus-visible {
+    outline-color: Highlight !important;
+  }
+}

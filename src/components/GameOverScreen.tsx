@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { FONT_WEIGHT_BOLD, MARU_GOTHIC_FONT } from '../constants/fonts';
 import { getIslandRegionLabel } from '../domain/islandRegions';
 import { getRankingPositionByEntryId } from '../domain/rankings';
@@ -13,6 +13,7 @@ import StatusBanner from './ui/StatusBanner';
 import ScreenHeading from './ui/ScreenHeading';
 import { useLeaderboard } from '../hooks/useLeaderboard';
 import LeaderboardStatus from './ranking/LeaderboardStatus';
+import PlayLayout from './PlayLayout';
 import { useShortGameViewport } from './GameViewport';
 
 type GameOverScreenProps = {
@@ -82,61 +83,10 @@ const GameOverScreen: React.FC<GameOverScreenProps> = ({
   const rankingResultLabel = resultLabel(result, isSavingScore, leaderboard, score);
 
   return (
-    <ScrollView
-      style={[styles.scrollView, { backgroundColor: theme.background }]}
-      contentContainerStyle={[styles.scrollContent, layout.scrollContent]}
-      showsVerticalScrollIndicator={false}
-    >
-      <View style={[styles.surface, layout.surface, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-        <View style={styles.header}>
-          <ScreenHeading style={[styles.title, { color: theme.text }]}>ゲーム終了</ScreenHeading>
-          <Text style={[styles.modeLabel, { color: accent }]}>
-            {config.emoji} {config.shortLabel}モード
-            {gameMode === GameMode.ISLAND ? `・${islandRegionLabel}` : ''}
-          </Text>
-          <Text
-            accessibilityLiveRegion="polite"
-            accessibilityLabel={`今回のスコアは${score}${config.unit}です`}
-            style={[styles.score, layout.score, { color: accent }]}
-          >
-            {score}<Text style={styles.scoreUnit}> {config.unit}</Text>
-          </Text>
-          <Text accessibilityLiveRegion="polite" style={[styles.resultText, { color: theme.textMuted }]}>{rankingResultLabel}</Text>
-        </View>
-
-        <View style={[styles.actions, layout.actions]}>
-          <TouchableOpacity
-            accessibilityRole="button"
-            accessibilityLabel={`${config.shortLabel}モードをもう一度遊ぶ`}
-            accessibilityState={{ disabled: isPreparingGame || isSavingScore, busy: isPreparingGame }}
-            disabled={isPreparingGame || isSavingScore}
-            onPress={onPlayAgain}
-            style={[styles.primaryButton, layout.action, { backgroundColor: actionAccent, opacity: isPreparingGame ? 0.65 : 1 }]}
-          >
-            <Text style={styles.primaryButtonText}>{isPreparingGame ? '準備中...' : 'もう一度遊ぶ'}</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            accessibilityRole="button"
-            accessibilityLabel="ホームに戻る"
-            accessibilityState={{ disabled: isPreparingGame || isSavingScore }}
-            disabled={isPreparingGame || isSavingScore}
-            onPress={onGoHome}
-            style={[styles.secondaryButton, layout.action, { backgroundColor: theme.surfaceMuted, borderColor: theme.border }]}
-          >
-            <Text style={[styles.secondaryButtonText, { color: theme.text }]}>ホームに戻る</Text>
-          </TouchableOpacity>
-        </View>
-
-        {error && <StatusBanner message={error} onDismiss={onDismissError} darkMode={darkMode} />}
-        {notice && (
-          <StatusBanner
-            message={notice}
-            tone="success"
-            onDismiss={onDismissNotice}
-            darkMode={darkMode}
-          />
-        )}
-        <View style={styles.rankingSection}>
+    <PlayLayout
+      darkMode={darkMode}
+      ranking={
+        <>
           <Text accessibilityRole="header" aria-level={2} style={[styles.sectionTitle, { color: theme.text }]}>
             {gameMode === GameMode.ISLAND ? `${islandRegionLabel}ランキング` : `${config.rankingTitle}ランキング`}
           </Text>
@@ -157,28 +107,62 @@ const GameOverScreen: React.FC<GameOverScreenProps> = ({
             darkMode={darkMode}
           />
           <LeaderboardStatus leaderboard={leaderboard} darkMode={darkMode} />
-        </View>
+        </>
+      }
+    >
+      <View style={styles.header}>
+        <ScreenHeading style={[styles.title, { color: theme.text }]}>ゲーム終了</ScreenHeading>
+        <Text style={[styles.modeLabel, { color: accent }]}>
+          {config.emoji} {config.shortLabel}モード
+          {gameMode === GameMode.ISLAND ? `・${islandRegionLabel}` : ''}
+        </Text>
+        <Text
+          accessibilityLiveRegion="polite"
+          accessibilityLabel={`今回のスコアは${score}${config.unit}です`}
+          style={[styles.score, layout.score, { color: accent }]}
+        >
+          {score}<Text style={styles.scoreUnit}> {config.unit}</Text>
+        </Text>
+        <Text accessibilityLiveRegion="polite" style={[styles.resultText, { color: theme.textMuted }]}>{rankingResultLabel}</Text>
       </View>
-    </ScrollView>
+
+      <View style={[styles.actions, layout.actions]}>
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel={`${config.shortLabel}モードをもう一度遊ぶ`}
+          accessibilityState={{ disabled: isPreparingGame || isSavingScore, busy: isPreparingGame }}
+          disabled={isPreparingGame || isSavingScore}
+          onPress={onPlayAgain}
+          style={[styles.primaryButton, layout.action, { backgroundColor: actionAccent, opacity: isPreparingGame ? 0.65 : 1 }]}
+        >
+          <Text style={styles.primaryButtonText}>{isPreparingGame ? '準備中...' : 'もう一度遊ぶ'}</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel="ホームに戻る"
+          accessibilityState={{ disabled: isPreparingGame || isSavingScore }}
+          disabled={isPreparingGame || isSavingScore}
+          onPress={onGoHome}
+          style={[styles.secondaryButton, layout.action, { backgroundColor: theme.surfaceMuted, borderColor: theme.border }]}
+        >
+          <Text style={[styles.secondaryButtonText, { color: theme.text }]}>ホームに戻る</Text>
+        </TouchableOpacity>
+      </View>
+
+      {error && <StatusBanner message={error} onDismiss={onDismissError} darkMode={darkMode} />}
+      {notice && (
+        <StatusBanner
+          message={notice}
+          tone="success"
+          onDismiss={onDismissNotice}
+          darkMode={darkMode}
+        />
+      )}
+    </PlayLayout>
   );
 };
 
 const styles = StyleSheet.create({
-  scrollView: { flex: 1 },
-  scrollContent: {
-    flexGrow: 1,
-    alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingVertical: 20,
-  },
-  surface: {
-    width: '100%',
-    maxWidth: 560,
-    borderWidth: 1,
-    borderRadius: 8,
-    padding: 20,
-    gap: 20,
-  },
   header: { alignItems: 'center' },
   title: {
     fontFamily: MARU_GOTHIC_FONT,
@@ -206,7 +190,6 @@ const styles = StyleSheet.create({
     fontSize: 14,
     lineHeight: 20,
   },
-  rankingSection: { width: '100%', gap: 12 },
   sectionTitle: {
     fontFamily: MARU_GOTHIC_FONT,
     fontSize: 20,
@@ -241,8 +224,6 @@ const styles = StyleSheet.create({
 });
 
 const shortLayout = StyleSheet.create({
-  scrollContent: { paddingVertical: 8 },
-  surface: { padding: 12, gap: 12 },
   score: { marginTop: 4, fontSize: 40, lineHeight: 48 },
   actions: { flexDirection: 'row' },
   action: { flex: 1 },

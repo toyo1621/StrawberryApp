@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
 import * as Haptics from 'expo-haptics';
-import { COLORS } from '../constants';
+import { COLORS } from '../data/colors';
 import { Color, GameMode } from '../types';
 import { MARU_GOTHIC_FONT, FONT_WEIGHT_BOLD, FONT_WEIGHT_SEMIBOLD } from '../constants/fonts';
 import { createColorRound } from '../domain/game';
@@ -33,7 +33,7 @@ const ColorGameScreen: React.FC<ColorGameScreenProps> = ({ onGameOver, onTimerSt
   const [encouragementMessage, setEncouragementMessage] = useState<string>('');
 
   const handleTimeExpired = useCallback((endedAt: number) => onGameOver(scoreRef.current, endedAt), [onGameOver, scoreRef]);
-  const { adjustTime, isPlaying, gameEnded, gameEndedRef, timeLeft } = useGameTimer({
+  const { adjustTime, isPlaying, gameEnded, gameEndedRef, timer } = useGameTimer({
     initialTicks: RULES.initialTimeTicks,
     maximumDurationTicks: RULES.maxSessionTicks,
     onExpire: handleTimeExpired,
@@ -103,9 +103,7 @@ const ColorGameScreen: React.FC<ColorGameScreenProps> = ({ onGameOver, onTimerSt
     <GameFrame
       mode={GameMode.COLOR}
       score={score}
-      timeLeft={timeLeft}
-      initialTimeTicks={RULES.initialTimeTicks}
-      dangerThresholdTicks={RULES.dangerThresholdTicks}
+      timer={timer}
       darkMode={darkMode}
       onBackToHome={onBackToHome}
     >

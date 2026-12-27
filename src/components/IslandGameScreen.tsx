@@ -57,7 +57,7 @@ const IslandGameScreen: React.FC<IslandGameScreenProps> = ({
   const ready = !round.failed && round.loaded.length === round.choices.length;
 
   const handleTimeExpired = useCallback((endedAt: number) => onGameOver(scoreRef.current, endedAt), [onGameOver, scoreRef]);
-  const { adjustTime, isPlaying, gameEnded, gameEndedRef, timeLeft } = useGameTimer({
+  const { adjustTime, isPlaying, gameEnded, gameEndedRef, timer } = useGameTimer({
     initialTicks: RULES.initialTimeTicks,
     maximumDurationTicks: RULES.maxSessionTicks,
     onExpire: handleTimeExpired,
@@ -156,9 +156,7 @@ const IslandGameScreen: React.FC<IslandGameScreenProps> = ({
     <GameFrame
       mode={GameMode.ISLAND}
       score={score}
-      timeLeft={timeLeft}
-      initialTimeTicks={RULES.initialTimeTicks}
-      dangerThresholdTicks={RULES.dangerThresholdTicks}
+      timer={timer}
       darkMode={darkMode}
       onBackToHome={onBackToHome}
       context={(

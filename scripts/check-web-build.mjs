@@ -7,6 +7,7 @@ const buildDir = path.resolve('web-build');
 const islandSourceDir = path.resolve('src/assets/islands');
 const islandBuildDir = path.join(buildDir, 'assets/src/assets/islands');
 const MAX_JS_BYTES = 660 * 1024;
+const MAX_STARTUP_JS_BYTES = 520 * 1024;
 const MAX_GZIP_JS_BYTES = 175 * 1024;
 const MAX_TOTAL_BYTES = 14 * 1024 * 1024;
 const MAX_ISLAND_ASSET_BYTES = 12 * 1024 * 1024;
@@ -122,6 +123,13 @@ if (startupScripts.length === 0 || startupScripts.some(({ pathname }) => (
 ))) {
   throw new Error('The web build is missing a startup script referenced by index.html.');
 }
+const startupBytes = startupScripts.reduce((sum, { pathname }) => {
+  const script = path.resolve(buildDir, pathname.slice(PRODUCTION_BASE_PATH.length));
+  return sum + jsFiles.find(({ file }) => file === script).size;
+}, 0);
+if (startupBytes > MAX_STARTUP_JS_BYTES) {
+  throw new Error(`Startup JavaScript is ${startupBytes} bytes; budget is ${MAX_STARTUP_JS_BYTES}.`);
+}
 const favicon = await readFile(path.join(buildDir, 'favicon.ico')).catch(() => null);
 if (!favicon || !hasFaviconHeader(favicon)) {
   throw new Error('The web build favicon is missing or is not an ICO file.');
@@ -142,7 +150,8 @@ if (
 }
 
 console.log(
-  `Web build budget passed: ${(largestJs.size / 1024).toFixed(1)} KiB largest JS, `
+  `Web build budget passed: ${(startupBytes / 1024).toFixed(1)} KiB startup JS, `
+  + `${(largestJs.size / 1024).toFixed(1)} KiB largest JS, `
   + `${(largestCompressedJs.size / 1024).toFixed(1)} KiB gzip, `
   + `${(islandAssetBytes / 1024 / 1024).toFixed(2)} MiB across ${islandAssetNames.length} island SVGs, `
   + `${(totalBytes / 1024 / 1024).toFixed(2)} MiB total.`,

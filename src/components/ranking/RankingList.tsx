@@ -80,12 +80,12 @@ const RankingList: React.FC<RankingListProps> = ({
               highlighted && { backgroundColor: darkMode ? '#3f3142' : '#fff1f5' },
             ]}
           >
-            <View accessible accessibilityLabel={`${rank}位、${entry.playerName}、${entry.score}${unit}${entry.isCurrentPlayer ? '、あなたの記録' : ''}`} style={styles.entryContent}>
+            <View accessible role="group" accessibilityLabel={`${rank}位、${entry.playerName}、${entry.score}${unit}${entry.isCurrentPlayer ? '、あなたの記録' : ''}`} style={styles.entryContent}>
               <View style={styles.nameGroup}>
                 <Text style={[styles.rank, { color: rank <= 3 ? accent : theme.textMuted }]}>
                   {rank <= 3 ? ['1st', '2nd', '3rd'][rank - 1] : `${rank}`}
                 </Text>
-                <Text numberOfLines={1} style={[styles.name, { color: theme.text }]}>{entry.playerName}</Text>
+                <Text style={[styles.name, { color: theme.text }]}>{entry.playerName}</Text>
                 {entry.isCurrentPlayer && (
                   <Text style={[styles.currentPlayerLabel, { color: accent, borderColor: accent }]}>あなた</Text>
                 )}
@@ -126,16 +126,16 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 8,
   },
-  entryContent: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center' },
+  entryContent: { flex: 1, minWidth: 0, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', rowGap: 4 },
   nameGroup: {
     flex: 1,
-    minWidth: 0,
+    minWidth: 140,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
   },
   rank: {
-    width: 30,
+    minWidth: 30,
     fontFamily: MARU_GOTHIC_FONT,
     fontSize: 13,
     fontWeight: FONT_WEIGHT_BOLD,
@@ -148,7 +148,9 @@ const styles = StyleSheet.create({
     fontWeight: FONT_WEIGHT_BOLD,
   },
   score: {
-    marginLeft: 12,
+    marginLeft: 'auto',
+    paddingLeft: 10,
+    fontVariant: ['tabular-nums'],
     fontFamily: MARU_GOTHIC_FONT,
     fontSize: 15,
     lineHeight: 20,

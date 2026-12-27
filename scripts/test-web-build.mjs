@@ -51,6 +51,10 @@ try {
   rmSync(localScript);
   verify(/missing a startup script/);
   copyFileSync(path.join(root, 'web-build', scriptPath), localScript);
+  const extra = '/StrawberryApp/_expo/unexpected-startup.js';
+  writeFileSync(path.join(build, '_expo/unexpected-startup.js'), ' '.repeat(100 * 1024));
+  writeFileSync(indexPath, html.replace('</body>', `<script src="${extra}" defer></script></body>`));
+  verify(/Startup JavaScript/);
   writeFileSync(indexPath, html.replace(script, '/outside/start.js'));
   verify(/outside the application path/);
   writeFileSync(indexPath, html);

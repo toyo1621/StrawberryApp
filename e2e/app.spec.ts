@@ -66,6 +66,30 @@ test('an unavailable leaderboard is not presented as an empty public ranking', a
   await expect(page.getByText('表示できるランキングがありません。')).toHaveCount(0);
 });
 
+test('long names wrap without covering the score or moderation button in dark mode', async ({ page }) => {
+  const playerName = 'ランキング表示名テスト中';
+  await page.addInitScript((playerName) => {
+    localStorage.setItem('app_settings', JSON.stringify({ darkMode: true, hapticsEnabled: false, onlineRankingsEnabled: true }));
+    localStorage.setItem('public_v3_strawberry_game_rankings', JSON.stringify([{
+      id: 'cached-all-time', playerName, score: 123, gameType: 'strawberry_rush',
+      createdAt: new Date().toISOString(), publicRank: 19,
+    }]));
+  }, playerName);
+  await page.goto('/');
+  const row = page.getByRole('group', { name: `19位、${playerName}、123個` });
+  const name = row.getByText(playerName, { exact: true });
+  await expect(name).toBeVisible();
+  const action = page.getByRole('button', { name: `${playerName}の通報・ブロック` });
+  await action.scrollIntoViewIfNeeded();
+  const score = row.getByText('123 個');
+  const [a, b, c] = await Promise.all([name.boundingBox(), score.boundingBox(), action.boundingBox()]);
+  expect(await name.evaluate((node) => node.scrollWidth <= node.clientWidth + 1 && node.scrollHeight <= node.clientHeight + 1)).toBe(true);
+  expect(a!.x + a!.width <= b!.x || a!.y + a!.height <= b!.y).toBe(true);
+  expect(b!.x + b!.width).toBeLessThanOrEqual(c!.x + 1);
+  expect(Math.min(c!.width, c!.height)).toBeGreaterThanOrEqual(44);
+  await expectNoAccessibilityViolations(page);
+});
+
 test('an offline period leaderboard never reuses an all-time rank', async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem('public_v3_strawberry_game_rankings', JSON.stringify([{
@@ -120,6 +144,10 @@ test('the primary game action appears before secondary actions and the leaderboa
       scrollY: window.scrollY,
       startBottom: startBox?.bottom ?? Number.POSITIVE_INFINITY,
       startTop: startBox?.top ?? Number.POSITIVE_INFINITY,
+      startRight: startBox?.right ?? Number.POSITIVE_INFINITY,
+      rankingLeft: rankingBox?.left ?? Number.NEGATIVE_INFINITY,
+      startBeforeRanking: Boolean(start && ranking && start.compareDocumentPosition(ranking) & Node.DOCUMENT_POSITION_FOLLOWING),
+      stageWidth: document.querySelector('[data-testid="game-viewport"]')?.getBoundingClientRect().width ?? 0,
       rankingTop: rankingBox?.top ?? Number.NEGATIVE_INFINITY,
       rulesTop: rulesBox?.top ?? Number.NEGATIVE_INFINITY,
       viewportHeight: window.innerHeight,
@@ -127,10 +155,34 @@ test('the primary game action appears before secondary actions and the leaderboa
   });
 
   expect(layout.scrollY).toBe(0);
-  expect(layout.startTop).toBeLessThan(layout.rankingTop);
+  expect(layout.startBeforeRanking).toBe(true);
+  if (layout.stageWidth >= 760) {
+    expect(layout.startRight).toBeLessThan(layout.rankingLeft);
+    await expect(leaderboard).toBeInViewport();
+  } else {
+    expect(layout.startBottom).toBeLessThan(layout.rankingTop);
+  }
   expect(layout.startTop).toBeLessThan(layout.rulesTop);
   expect(layout.startBottom).toBeLessThanOrEqual(layout.viewportHeight);
   await expect(rulesButton).toBeVisible();
+});
+
+test('name length follows normalized code points and Enter during composition never submits', async ({ page }) => {
+  await page.goto('/');
+  const name = page.getByRole('textbox', { name: 'プレイヤー名' });
+  await name.fill('  は\u3099なな🍓  ');
+  await expect(page.getByText('4 / 12文字', { exact: true })).toBeVisible();
+  await name.dispatchEvent('keydown', { key: 'Enter', code: 'Enter', isComposing: true, bubbles: true });
+  await expect(name).toBeFocused();
+  await name.fill('あ'.repeat(13));
+  await name.press('Enter');
+  await expect(name).toHaveAccessibleDescription(/プレイヤー名は12文字までです。$/);
+  await expect(name).toBeFocused();
+  await expect(name).toHaveCSS('outline-width', '2px');
+  await name.fill('あ'.repeat(12));
+  await expect(name).toHaveAttribute('aria-invalid', 'false');
+  await name.press('Enter');
+  await expect(page.getByRole('region', { name: 'いちごモードのプレイ画面' })).toBeFocused();
 });
 
 test('the player-name privacy explanation follows ranking settings across tabs', async ({ page, context }, testInfo) => {
@@ -142,7 +194,8 @@ test('the player-name privacy explanation follows ranking settings across tabs',
   await expect(name).toHaveAccessibleDescription('ランキング参加時に名前が公開されます。');
   await page.getByRole('button', { name: 'いちごモードでゲームを開始' }).click();
   await expect(name).toHaveAttribute('aria-invalid', 'true');
-  await expect(name).toHaveAccessibleDescription('プレイヤー名を入力してください。');
+  await expect(name).toBeFocused();
+  await expect(name).toHaveAccessibleDescription('ランキング参加時に名前が公開されます。 プレイヤー名を入力してください。');
   await name.fill('名前');
   await expect(name).toHaveAttribute('aria-invalid', 'false');
   await expect(name).toHaveAccessibleDescription('ランキング参加時に名前が公開されます。');
@@ -175,6 +228,7 @@ test('my page explains name publication and associates validation errors with th
   await expect(name).toHaveAccessibleDescription(caption);
   await name.fill('');
   await page.getByRole('button', { name: 'プレイヤー名を保存' }).click();
+  await expect(name).toBeFocused();
   await expect(name).toHaveAttribute('aria-invalid', 'true');
   await expect(name).toHaveAccessibleDescription(`${caption} プレイヤー名を入力してください。`);
   await name.fill('新しい名前');
@@ -242,31 +296,30 @@ test('island regions use a stable three-column grid without horizontal overflow'
   )).toBe(false);
 });
 
-test('a player can start and answer every mode without page errors or external flag requests', async ({ page }) => {
-  const externalFlagRequests: string[] = [];
-  const pageErrors: string[] = [];
-  page.on('request', (request) => {
-    if (new URL(request.url()).hostname === 'cdn.jsdelivr.net') {
-      externalFlagRequests.push(request.url());
-    }
-  });
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-
-  const modes = [
-    { label: 'いちご', title: 'いちごつめ！' },
-    { label: '島', title: '島つめ！' },
-    { label: '国旗', title: '国旗つめ！' },
-    { label: '色', title: '色つめ！' },
-  ];
-
-  for (const mode of modes) {
+for (const mode of [
+  { label: 'いちご', title: 'いちごつめ！' },
+  { label: '島', title: '島つめ！' },
+  { label: '国旗', title: '国旗つめ！' },
+  { label: '色', title: '色つめ！' },
+]) {
+  test(`${mode.label} starts from a fresh visit, accepts an answer and restores the name on reload`, async ({ page }) => {
+    const externalFlagRequests: string[] = [];
+    const pageErrors: string[] = [];
+    page.on('request', (request) => {
+      if (new URL(request.url()).hostname === 'cdn.jsdelivr.net') {externalFlagRequests.push(request.url());}
+    });
+    page.on('pageerror', (error) => pageErrors.push(error.message));
     await page.goto('/');
     expect(new URL(page.url()).pathname).toBe('/StrawberryApp/');
-    await page.getByLabel('プレイヤー名').fill('E2Eプレイヤー');
-    await page.getByRole('button', { name: `${mode.label}モードを選択` }).click();
-    await expect(page.getByRole('button', { name: `${mode.label}モードを選択` })).toHaveAttribute('aria-pressed', 'true');
+    const name = page.getByRole('textbox', { name: 'プレイヤー名' });
+    await expect(name).toHaveAccessibleDescription('ランキング参加時に名前が公開されます。');
+    const select = page.getByRole('button', { name: `${mode.label}モードを選択` });
+    await select.click();
+    await expect(select).toHaveAttribute('aria-pressed', 'true');
+    await name.fill('E2Eプレイヤー');
+    await expect(page.getByText('8 / 12文字', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: `${mode.label}モードでゲームを開始` }).click();
-
+    await expect(page.getByRole('region', { name: `${mode.label}モードのプレイ画面` })).toBeVisible();
     const choices = page.getByRole('button', { name: /選択肢[12]、/ });
     await expect(choices).toHaveCount(2);
     if (mode.label !== 'いちご') {
@@ -287,67 +340,61 @@ test('a player can start and answer every mode without page errors or external f
     expect(exitBox?.height).toBeGreaterThanOrEqual(44);
     await exitButton.click();
     await expect(page.getByRole('heading', { name: mode.title })).toBeVisible();
-  }
-
-  expect(externalFlagRequests).toEqual([]);
-  expect(pageErrors).toEqual([]);
-});
-
-test('a haptic failure does not interrupt answers in any game mode', async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name !== 'desktop-webkit', 'Exercise unavailable haptics in WebKit.');
-  await page.addInitScript(() => {
-    Math.random = () => 0.5;
-    (window as unknown as { hapticCalls: number }).hapticCalls = 0;
-    Object.defineProperty(navigator, 'vibrate', { configurable: true, value: () => {
-      (window as unknown as { hapticCalls: number }).hapticCalls += 1;
-      throw new Error('haptics unavailable');
-    } });
-    (window as unknown as { hapticFailures: number }).hapticFailures = 0;
-    window.addEventListener('unhandledrejection', (event) => {
-      (window as unknown as { hapticFailures: number }).hapticFailures += 1;
-      event.preventDefault();
-    });
+    await page.reload();
+    await expect(name).toHaveValue('E2Eプレイヤー');
+    expect(externalFlagRequests).toEqual([]);
+    expect(pageErrors).toEqual([]);
   });
-  for (const mode of ['いちご', '島', '色', '国旗']) {
-    await page.goto('/');
-    await page.getByLabel('プレイヤー名').fill('Haptics QA');
-    await page.getByRole('button', { name: `${mode}モードを選択` }).click();
-    await page.getByRole('button', { name: `${mode}モードでゲームを開始` }).click();
-    const choices = page.getByRole('button', { name: /^選択肢[12]、/ });
-    await expect(choices).toHaveCount(2);
-    await expect(choices.first()).toBeEnabled();
-    await choices.first().click();
-    await expect(choices.last()).toBeEnabled();
-    await choices.last().click();
-    await expect(choices.first()).toBeEnabled();
-    await expect(page.getByText(/^スコア:/)).not.toHaveText('スコア: 0');
-    expect(await page.evaluate(() => (window as unknown as { hapticCalls: number }).hapticCalls)).toBe(2);
-    expect(await page.evaluate(() => (window as unknown as { hapticFailures: number }).hapticFailures)).toBe(0);
-  }
-});
+}
 
-test('all game modes respect the disabled haptics setting', async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name !== 'desktop-webkit', 'Exercise the haptics preference in WebKit.');
-  await page.addInitScript(() => {
-    localStorage.setItem('app_settings', JSON.stringify({ darkMode: false, hapticsEnabled: false, onlineRankingsEnabled: false }));
-    (window as unknown as { hapticCalls: number }).hapticCalls = 0;
-    Object.defineProperty(navigator, 'vibrate', { configurable: true, value: () => {
-      (window as unknown as { hapticCalls: number }).hapticCalls += 1;
-      return true;
-    } });
-  });
-  for (const mode of ['いちご', '島', '色', '国旗']) {
+for (const enabled of [true, false]) {
+  const title = enabled ? 'a haptic failure does not interrupt answers in any game mode'
+    : 'all game modes respect the disabled haptics setting';
+  test(title, async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'desktop-webkit', 'Exercise haptic preferences and failures in WebKit.');
+    await page.addInitScript((hapticsEnabled) => {
+      Math.random = () => 0.5;
+      localStorage.setItem('app_settings', JSON.stringify({ darkMode: false, hapticsEnabled, onlineRankingsEnabled: false }));
+      const observations = { calls: 0, failures: 0 };
+      Object.assign(window, { haptics: observations });
+      Object.defineProperty(navigator, 'vibrate', { configurable: true, value: () => {
+        observations.calls += 1;
+        throw new Error('haptics unavailable');
+      } });
+      window.addEventListener('unhandledrejection', (event) => {
+        observations.failures += 1;
+        event.preventDefault();
+      });
+    }, enabled);
     await page.goto('/');
-    await page.getByLabel('プレイヤー名').fill('Haptics QA');
-    await page.getByRole('button', { name: `${mode}モードを選択` }).click();
-    await page.getByRole('button', { name: `${mode}モードでゲームを開始` }).click();
-    const choices = page.getByRole('button', { name: /^選択肢[12]、/ });
-    await expect(choices.first()).toBeEnabled();
-    await choices.first().click();
-    await expect(choices.last()).toBeEnabled();
-    expect(await page.evaluate(() => (window as unknown as { hapticCalls: number }).hapticCalls)).toBe(0);
-  }
-});
+    await expect(page.getByText('このプレイの名前は公開されません。')).toBeVisible();
+    const name = page.getByRole('textbox', { name: 'プレイヤー名' });
+    await name.fill('Haptics QA');
+    let expectedCalls = 0;
+    for (const mode of ['いちご', '島', '色', '国旗']) {
+      await test.step(mode, async () => {
+        await expect(name).toHaveValue('Haptics QA');
+        await page.getByRole('button', { name: `${mode}モードを選択` }).click();
+        await page.getByRole('button', { name: `${mode}モードでゲームを開始` }).click();
+        const game = page.getByRole('region', { name: `${mode}モードのプレイ画面` });
+        await expect(game).toBeVisible();
+        const choices = game.getByRole('button', { name: /^選択肢[12]、/ });
+        await expect(choices).toHaveCount(2);
+        await expect(choices.first()).toBeEnabled();
+        await choices.first().click();
+        await expect(choices.last()).toBeEnabled();
+        await choices.last().click();
+        await expect(choices.first()).toBeEnabled();
+        await expect(game.getByText(/^スコア:/)).toHaveText('スコア: 1');
+        if (enabled) {expectedCalls += 2;}
+        expect(await page.evaluate(() => (window as unknown as { haptics: object }).haptics))
+          .toEqual({ calls: expectedCalls, failures: 0 });
+        await game.getByRole('button', { name: 'ゲームをやめてホームに戻る' }).click();
+        await expect(name).toBeVisible();
+      });
+    }
+  });
+}
 
 test('wall clock changes during play do not end or extend the game', async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== 'desktop-webkit', 'Exercise wall clock changes in WebKit.');
@@ -410,6 +457,27 @@ test('suspended time counts once when a game returns to the foreground', async (
   await resume(40_000, 10_000);
   await expect(page.getByRole('heading', { name: 'ゲーム終了' })).toBeVisible();
   await expect(page.getByLabel('今回のスコアは0問です')).toBeVisible();
+});
+
+test('low-time notice and fever clear after a bonus without replacing the current question', async ({ page }) => {
+  await page.clock.install();
+  await page.addInitScript(() => {Math.random = () => 0;});
+  await page.goto('/');
+  await page.getByLabel('プレイヤー名').fill('ボーナス確認');
+  await page.getByRole('button', { name: 'いちごモードでゲームを開始' }).click();
+  const cake = page.getByRole('button', { name: /^選択肢1、ホールケーキ/ });
+  await expect(cake).toBeEnabled();
+  await cake.focus();
+  const warning = page.getByText('残り10秒以下');
+  await expect(warning).toHaveCount(0);
+  await page.clock.fastForward(21_000);
+  await expect(warning).toHaveAttribute('aria-live', 'polite');
+  await expect(page.getByText(/特別アイテム出現率/)).toBeVisible();
+  await expect(cake).toBeFocused();
+  await cake.press('Enter');
+  await expect(page.getByText('スコア: 5')).toBeVisible();
+  await expect(warning).toHaveCount(0);
+  await expect(page.getByText(/特別アイテム出現率/)).toHaveCount(0);
 });
 
 test('a stale answer cannot extend an expired game while the interval is delayed', async ({ page }) => {

@@ -1,6 +1,6 @@
 import { devices, expect, test, type Locator, type Page } from '@playwright/test';
 import sharp from 'sharp';
-import { COLORS } from '../src/constants';
+import { COLORS } from '../src/data/colors';
 
 const colorChannels = (color: string): number[] => {
   const hex = color.match(/^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i);
@@ -84,6 +84,46 @@ test('the game viewport stays between 9:20 and 4:3 and is centered', async ({ pa
   }
 });
 
+test('iPad split view retains the draft, focus, area and period without clipping controls', async ({ browser, baseURL }, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop-webkit', 'Exercise iPad multitasking in WebKit.');
+  const context = await browser.newContext({ ...devices['iPad Pro 11'], baseURL });
+  try {
+    const page = await context.newPage();
+    await page.goto('/');
+    await page.getByRole('group', { name: 'ゲームモード' }).getByRole('button', { name: '島モードを選択' }).tap();
+    const area = page.getByRole('group', { name: '島の出題エリア' }).getByRole('button', { name: /^四国を出題/ });
+    const period = page.getByRole('button', { name: '週別ランキング' });
+    await area.tap();
+    await period.tap();
+    const name = page.getByRole('textbox', { name: 'プレイヤー名' });
+    await name.fill('四国テスト');
+    const start = page.getByRole('button', { name: '島モードでゲームを開始' });
+    const heading = page.getByRole('heading', { name: '四国ランキング' });
+    for (const [width, height] of [[1194, 834], [375, 667], [760, 1024], [507, 834], [834, 1194]]) {
+      await page.setViewportSize({ width, height });
+      await expect.poll(async () => {
+        const left = await start.boundingBox();
+        const right = await heading.boundingBox();
+        if (!left || !right) {return false;}
+        return width >= 760 ? left.x + left.width < right.x : left.y + left.height < right.y;
+      }).toBe(true);
+      await expect(name).toHaveValue('四国テスト');
+      await expect(name).toBeFocused();
+      await expect(area).toHaveAttribute('aria-pressed', 'true');
+      await expect(period).toHaveAttribute('aria-pressed', 'true');
+      await expect(start).toBeInViewport({ ratio: 0.99 });
+      const controls = page.getByRole('button', { name: /モードを選択|出題エリアに選択|モードでゲームを開始/ });
+      expect(await controls.evaluateAll((buttons) => buttons.every((button) => {
+        const rect = button.getBoundingClientRect();
+        return rect.width >= 44 && rect.height >= 44 && rect.left >= 0 && rect.right <= innerWidth
+          && button.scrollWidth <= button.clientWidth + 1;
+      }))).toBe(true);
+    }
+    await start.tap();
+    await expect(page.getByRole('button', { name: /^選択肢1、/ })).toBeEnabled();
+  } finally {await context.close();}
+});
+
 test('island region names remain readable and selectable on iPhone SE', async ({ browser, baseURL }, testInfo) => {
   test.skip(testInfo.project.name !== 'desktop-webkit', 'Exercise the small island selector in WebKit.');
   const context = await browser.newContext({ ...devices['iPhone SE'], baseURL });
@@ -91,6 +131,7 @@ test('island region names remain readable and selectable on iPhone SE', async ({
     const page = await context.newPage();
     await page.goto('/');
     await page.getByRole('button', { name: '島モードを選択' }).tap();
+    await expect(page.getByRole('button', { name: '島モードでゲームを開始' })).toBeInViewport({ ratio: 0.99 });
     const chubu = page.getByRole('button', { name: /^中部・近畿を出題エリアに選択/ });
     await chubu.scrollIntoViewIfNeeded();
     const label = chubu.getByText('中部・近畿', { exact: true });
